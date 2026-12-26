@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod filenames;
+pub use filenames::destination_name;
 mod environment;
 pub use environment::*;
 
@@ -20,9 +22,9 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub mod demo;
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 #[path = "no_demo.rs"]
 pub mod demo;
 
@@ -48,6 +50,11 @@ impl Identity {
     }
 }
 
+pub fn temporary_name() -> Result<OsString> {
+    let nonce = getrandom::u64().map_err(|_| std::io::Error::other("无法生成临时文件名"))?;
+    Ok(format!(".q-scp-{nonce:016x}.part").into())
+}
+
 pub type Names = Box<dyn Iterator<Item = Result<OsString>>>;
 
 /// All arguments other than the symlink payload are single child names.
@@ -65,24 +72,8 @@ pub trait Pinned {
     fn commit(&self, temp: &OsStr, name: &OsStr, replace: bool) -> Result<()>;
 }
 
-/// Release the lock explicitly. A concurrent fork may temporarily retain a copy
-/// of the descriptor until exec, even with close-on-exec set.
-pub struct PrivateLock(File);
-impl PrivateLock {
-    pub fn acquire(dir: &Path, name: &str, busy: &'static str) -> Result<Self> {
-        let file = lock_file(dir, name)?;
-        file.try_lock().map_err(|e| match e {
-            std::fs::TryLockError::WouldBlock => std::io::Error::other(busy),
-            std::fs::TryLockError::Error(e) => e,
-        })?;
-        Ok(Self(file))
-    }
-}
-impl Drop for PrivateLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
+mod private;
+pub use private::PrivateLock;
 
 pub fn require_transfer() -> std::result::Result<(), &'static str> {
     if cfg!(windows) {
@@ -197,7 +188,7 @@ mod tests {
         let dir = root.path().join("private");
         let acquire = || PrivateLock::acquire(&dir, ".lock", "busy");
         let lock = acquire().unwrap();
-        let _duplicate = lock.0.try_clone().unwrap();
+        let _duplicate = lock.duplicate().unwrap();
         assert!(acquire().is_err());
         drop(lock);
         let _reopened = acquire().unwrap();
@@ -213,3 +204,6 @@ mod tests {
         assert!(display_available());
     }
 }
+
+#[cfg(all(test, unix))]
+mod fs_tests;

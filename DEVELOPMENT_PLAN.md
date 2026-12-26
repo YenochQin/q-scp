@@ -2,7 +2,7 @@
 
 **Rust + CPUI · 双栏远程文件管理器 · 三平台统一 SFTP**
 
-本文用于开发、评审和验收。M0–M6 为 Linux 开发基线，实际实现和测试范围见[验证记录](docs/validation.md)与[发布报告](docs/release.md)。M7 已接入三平台接口，Apple Silicon 原生窗口验收待完成。M8–M12 为 macOS ARM64 后续阶段，Windows 11 x64 的范围见第 14 节。未实测的交互参数、版本安排和性能目标仍为建议值。
+本文用于开发、评审和验收。M0–M6 为 Linux 开发基线，实际实现和测试范围见[验证记录](docs/validation.md)与[发布报告](docs/release.md)。M7 已接入三平台接口，M8 已实现 macOS 本机文件系统适配。Apple Silicon 原生窗口、链接和 APFS 验收待完成。M9–M12 为 macOS ARM64 后续阶段，Windows 11 x64 的范围见第 14 节。未实测的交互参数、版本安排和性能目标仍为建议值。
 
 ## 1. 产品目标与范围
 
@@ -294,6 +294,8 @@ M0 的主要判断是目标服务器能否无交互连接、CPUI 在目标桌面
 
 M7 以 `129cbba` 的 Linux 版为回归基线。Linux、macOS ARM64 和 Windows x64 的全部 Rust 目标通过类型检查，Linux 完成全量回归和桌面验证。已建立[原生构建任务](.github/workflows/platforms.yml)。**M7 尚待 Apple Silicon 实际运行独立 CPUI 窗口并记录主程序原生构建结果。** 详见[阶段验证记录](docs/validation.md#m7)。
 
+M8 在 `49c20f9` 基础上完成隔离根目录、句柄相对复制与回滚、私有配置迁移、目标名称校验和恢复前的本机身份检查。Linux 回归通过，macOS ARM64 主程序与测试均已生成 Mach-O 目标文件。**原生链接和 T19–T21 的 Mac 本机部分仍待 Apple Silicon 验收。** 详见 [M8 记录](docs/validation.md#m8)。
+
 | 阶段 | 工作内容 | 退出条件 | 估算人日 |
 |---|---|---|---:|
 | M7 平台接口与构建验证 | 固定 Linux 回归基线，抽取本机目录、文件提交、环境与路径接口，建立 Apple Silicon 构建任务 | Linux 全量回归通过。Mac 上独立的 CPUI 最小窗口可启动，记录主程序的编译阻塞项 | 1–2 |
@@ -385,11 +387,11 @@ M7 以 `129cbba` 的 Linux 版为回归基线。Linux、macOS ARM64 和 Windows 
 
 保持单仓库和同一套 Rust + CPUI 应用。`src/platform/` 选择目录句柄、文件提交、环境、SSH 进程与状态存储实现。`src/paths.rs` 区分本机和 SFTP 路径。面板、SSH 会话、任务计划、冲突决策、取消和重试共用现有代码。平台接口返回可验证的目录身份、能力和明确错误。
 
-| 现有入口 | M7 接入情况 | 后续验收重点 |
+| 现有入口 | M7–M8 接入情况 | 后续验收重点 |
 |---|---|---|
-| `src/local.rs`、`src/transfer/io.rs` | Linux 传输使用 `openat2`，Mac 使用 `O_NOFOLLOW_ANY`，共享按句柄列目录及相对操作。`/proc/self/fd` 仅用于 Linux 隔离演示 | 在 Mac 原生卷验证禁止跟随链接、设备号、inode 和父目录身份。M8 补齐隔离演示的根目录及挂载边界 |
+| `src/local.rs`、`src/transfer/io.rs` | Linux 传输使用 `openat2`，Mac 使用 `O_NOFOLLOW_ANY`。演示在 Mac 上逐级 `openat`，拒绝链接并核对打开对象的设备号。两端均按句柄暂存、提交和回滚 | 在 Mac 原生卷验证父目录替换、挂载边界、大小写及 Unicode 别名 |
 | 同目录暂存与提交 | 独占提交使用 `RenameFlags::NOREPLACE`，授权替换使用同目录 `renameat` | 在 Apple 文件系统验证 `RENAME_EXCL` 的行为。实测目标已存在、授权替换和跨卷失败。能力不足时停止该项 |
-| `src/state.rs`、`src/profiles.rs` | 以有效用户 ID 核对所有者。Linux 使用 XDG，Mac 默认在 `~/Library/Application Support/q-scp/` 下分设 config 和 state，支持绝对 XDG 路径覆盖 | 验证受限目录、原子写入、独占锁及私有权限 |
+| `src/state.rs`、`src/profiles.rs` | 以有效用户 ID 核对所有者。Linux 使用 XDG，Mac 默认在 `~/Library/Application Support/q-scp/` 下分设 config 和 state，支持绝对 XDG 路径覆盖。锁、暂存和替换绑定到同一目录句柄 | 验证旧配置迁移、受限目录、原子写入、独占锁及私有权限 |
 | `src/main.rs`、`src/dependencies.rs` | 仅 Linux 预检 Wayland/X11 环境变量，其他平台交由原生后端创建窗口 | 验证 Finder 启动及访问权限提示，命令行检查不连接服务器 |
 | `src/remote/ssh.rs`、`src/remote.rs` | SSH 探测和启动共用绝对路径解析，Mac 增加 /usr/bin 回退 | 对照 Finder 和终端的 Agent，验证 OpenSSH 参数、SFTP 握手、取消和进程回收 |
 
@@ -417,6 +419,7 @@ M7 以 `129cbba` 的 Linux 版为回归基线。Linux、macOS ARM64 和 Windows 
 env MACOSX_DEPLOYMENT_TARGET=13.0 cargo run --locked --target aarch64-apple-darwin --example platform_window
 env MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --target aarch64-apple-darwin --bin q-scp
 env MACOSX_DEPLOYMENT_TARGET=13.0 cargo test --locked --target aarch64-apple-darwin --all-targets
+env MACOSX_DEPLOYMENT_TARGET=13.0 python3 scripts/test-macos-filesystem.py
 env MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release --target aarch64-apple-darwin
 file target/aarch64-apple-darwin/release/q-scp
 ```
@@ -427,7 +430,7 @@ file target/aarch64-apple-darwin/release/q-scp
 
 ## 14. Windows 11 x64 适配边界
 
-目标为 `x86_64-pc-windows-msvc`。Windows 客户端使用系统 OpenSSH Client 与同一套 SFTP 任务引擎，不依赖 WSL、额外的 Unix 工具或远端 Shell。M7 已接入本机盘符和 UNC 路径、远端斜杠路径、目录只读浏览、系统 ssh.exe 发现及 APPDATA、LOCALAPPDATA 位置选择。Windows 传输和私有状态写入保持禁用，待实现句柄身份复核、重解析点防护、ACL 和安全提交。Windows 原生构建及 Windows 11 实机验收待完成。
+目标为 `x86_64-pc-windows-msvc`。Windows 客户端使用系统 OpenSSH Client 与同一套 SFTP 任务引擎，不依赖 WSL、额外的 Unix 工具或远端 Shell。M7 已接入本机盘符和 UNC 路径、远端斜杠路径、目录只读浏览、系统 ssh.exe 发现及 APPDATA、LOCALAPPDATA 位置选择。M8 增加 Windows 保留设备名、非法字符及尾随空格和句点校验，将私有目录锁、句柄身份和目录同步留给平台实现。Windows 传输和私有状态写入保持禁用，待实现句柄身份复核、重解析点防护、ACL 和安全提交。Windows 原生构建及 Windows 11 实机验收待完成。
 
 | 用例 | 实施与验证要求 |
 |---|---|

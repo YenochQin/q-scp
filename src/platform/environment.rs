@@ -41,6 +41,15 @@ pub fn local_home() -> std::io::Result<PathBuf> {
 pub fn ssh_dir() -> Option<PathBuf> {
     env::home_dir().map(|dir| dir.join(".ssh"))
 }
+pub fn legacy_config(dir: &std::path::Path) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") || absolute_var("XDG_CONFIG_HOME").is_some() {
+        return None;
+    }
+    let home = env::home_dir()?;
+    (dir == home.join("Library/Application Support/q-scp/config"))
+        .then(|| home.join(".config/q-scp"))
+}
+
 pub fn config_dir() -> Option<PathBuf> {
     #[cfg(unix)]
     if let Some(dir) = absolute_var("XDG_CONFIG_HOME") {

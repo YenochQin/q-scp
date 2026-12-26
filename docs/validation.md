@@ -234,3 +234,31 @@ end
 ```
 
 [平台工作流](../.github/workflows/platforms.yml)分开运行 Linux 常规检查、Apple Silicon 窗口和主程序构建、Windows x64 构建与测试。Apple 任务检查运行架构，独立窗口必须产生绘制回调并在一分钟内正常退出。即使窗口失败也保留主程序构建诊断。当前仓库没有远程地址，本次只在本地解析了工作流，未触发托管任务。跨目标检查不含链接、原生测试或桌面运行。
+
+<a id="m8"></a>
+
+## M8 · macOS ARM64 本机文件系统
+
+以 `49c20f9` 为基线。Linux 端运行了共用文件系统代码、隔离演示和真实 SSH/SFTP 回归。Mac 端完成代码生成，**尚未完成原生链接、运行和 APFS 验收**。本阶段未变更发布版本或生成安装包。
+
+### 实现与验证边界
+
+| 用例 | 已实现并在 Linux 检查的行为 | 仍需在 Apple Silicon 验证 |
+|---|---|---|
+| T19 隔离和提交 | 根目录与子目录复核设备号和 inode。演示双向复制完整目录、隐藏文件与空目录。拒绝父级越界、链接和跨设备访问。回滚只清理身份匹配的已创建项。并发独占提交仅允许一个同名创建成功 | 在 Mac 上运行隔离演示及目录替换用例，检查实际挂载边界和 `RENAME_EXCL` 行为 |
+| T20 名称与冲突 | 使用目标目录查询和独占提交决定同名关系，保留原始拼写。Mac 下载遇到非 UTF-8 名称时逐项报告，Linux 保留原始字节。Mac 下载继续保守串行调度 | 两种 APFS 卷分别执行大小写变体、NFC/NFD 等价名称、非 UTF-8、并发提交和嵌套根别名测试。真实服务器下载由 M10 补验 |
+| T21 配置和恢复 | 测试 0700 目录、0600 文件、私有锁替换、权限变化、同名配置保护、配置迁移及目录移走后原路径被复用。任务在建立传输连接前、处理子项和提交前复核本机父目录 | 验证系统隐私权限拒绝、首次启动、Application Support 默认位置及卸载 APFS 映像后复用挂载路径 |
+
+Linux 保留 `openat2` 的隔离约束。Mac 隔离演示逐分量调用 `openat`，禁止跟随链接并比较已打开对象的设备号。Linux 单测也直接执行这段逐分量逻辑，使用不同设备上的 `/proc` 验证跨挂载拒绝。生产复制流程不依赖 `/proc/self/fd`。独占提交在锁定的 rustix 1.1.6 中对应 Apple 的 `renameatx_np` 与 `RENAME_EXCL`，授权覆盖走同目录 `renameat`。缺少独占提交能力时返回错误。
+
+macOS 默认使用 `~/Library/Application Support/q-scp/config` 和 `state`，尊重绝对的 XDG 目录覆盖。只在使用默认配置位置且目标 `servers.json` 不存在时，尝试从 `~/.config/q-scp/servers.json` 迁移当前用户的私有配置。校验后独占写入并保留旧文件。导航、旧任务、密钥和信任文件不随配置迁移。
+
+Windows 11 x64 沿用独立的目录和文件身份接口。保留设备名、非法字符和尾随空格或句点由本机名称校验处理。Windows 的传输、隔离演示和私有写入保持禁用，等待基于文件句柄的重解析点、卷身份、File ID、ACL 和提交保护。
+
+### 本次结果
+
+- `cargo fmt --check` 通过。Linux x86_64、macOS ARM64、Windows MSVC x64 的 `cargo check --locked --offline --all-targets` 与 Clippy 逐目标通过，Clippy 将警告视为错误。
+- `cargo test --release --locked --offline --all-targets -- --include-ignored` 在 Linux 连续两轮各通过 77 项，0 失败、0 跳过。主程序 72 项，CLI 2 项，CPUI 2 项，SFTP 集成 1 项。
+- 临时 HOME 和独立 KWin 会话内通过无 ssh 首帧、桌面启动项、别名勾选导入、本机和远端默认目录、强制 SFTP 双向复制与 SHA-256 比对。未使用个人服务器。
+- 使用 `cargo rustc` 的 dev 和 test 配置输出主程序和测试的目标文件。`file` 均识别为 Mach-O 64-bit arm64，`llvm-nm` 确认测试包含挂载和卸载两个用例。链接阶段缺少 `xcrun`、macOS SDK、AppKit 和 Foundation，未产生可执行 Mac 程序。Windows 仅跨目标检查。
+- [Apple Silicon 工作流](../.github/workflows/platforms.yml)增加 Release 构建和架构检查。[APFS 测试脚本](../scripts/test-macos-filesystem.py)依次建立临时 APFS 和区分大小写的 APFS 稀疏映像，在卷上执行测试、卸载后重新检查任务身份。脚本通过 Python 语法检查，工作流通过 YAML 解析。当前仓库无远程地址，未运行托管任务。原生复核命令见[开发计划第 13.5 节](../DEVELOPMENT_PLAN.md#135-构建回归与分发)。

@@ -1,4 +1,4 @@
-//! Listing policy is shared across native desktops and the isolated Linux demo.
+//! Listing policy is shared across native desktops and the isolated Unix demo.
 use crate::{
     directory::{Entry, Identity, Kind, Listing},
     platform::{self, Directory},
@@ -61,12 +61,7 @@ pub struct Batch {
 
 impl Batch {
     pub fn copy(&self, entry: &Entry) -> io::Result<()> {
-        platform::demo::copy(
-            self.source.reopen()?,
-            self.destination.reopen()?,
-            &self.destination,
-            entry,
-        )
+        platform::demo::copy(&self.source, &self.destination, entry)
     }
 }
 

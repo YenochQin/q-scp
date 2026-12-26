@@ -67,6 +67,9 @@ impl Directory {
         Ok(None)
     }
 }
+pub fn legacy_preferences(_: &Path) -> Result<Option<File>> {
+    Ok(None)
+}
 pub fn read_config(path: &Path) -> Result<File> {
     let f = File::options()
         .read(true)
@@ -83,9 +86,6 @@ pub fn pin(_: &Path) -> Result<Box<dyn Pinned>> {
 pub fn set_mode(_: &File, _: u16) -> Result<()> {
     Err(unsupported())
 }
-pub(super) fn lock_file(_: &Path, _: &str) -> Result<File> {
-    Err(unsupported())
-}
-pub fn sync_dir(_: &Path) -> Result<()> {
+pub(super) fn private_dir(_: &Path, _: bool) -> Result<Box<dyn super::private::PrivateDirectory>> {
     Err(unsupported())
 }

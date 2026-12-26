@@ -7,7 +7,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
-    fs,
+    fs::File,
     io::{self, Error, ErrorKind},
     path::{Path, PathBuf},
     sync::{
@@ -225,7 +225,6 @@ pub struct Store {
     pub writer: Writer,
     failed: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
-    _lock: crate::platform::PrivateLock,
 }
 pub struct Loaded {
     pub store: Store,
@@ -244,16 +243,13 @@ impl Store {
         let mut interrupted = Vec::new();
         let mut settings = Settings::default();
         let mut damaged = false;
-        for item in fs::read_dir(&dir)? {
-            let item = item?;
-            if !item.file_type()?.is_file() {
-                continue;
-            }
-            let Some(id) = item.file_name().to_str().map(str::to_owned) else {
+        for name in lock.names()? {
+            let name = name?;
+            let Some(id) = name.to_str().map(str::to_owned) else {
                 continue;
             };
             if id == "navigation.json" {
-                match read(&item.path()) {
+                match lock.open(&id).and_then(read) {
                     Ok(value) => settings = value,
                     Err(_) => damaged = true,
                 }
@@ -262,7 +258,7 @@ impl Store {
                 .and_then(|s| s.strip_suffix(".json"))
                 .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             {
-                match read::<Record>(&item.path()) {
+                match lock.open(&id).and_then(read::<Record>) {
                     Ok(value) if value.valid() => interrupted.push((id, value)),
                     _ => damaged = true,
                 }
@@ -276,9 +272,9 @@ impl Store {
             .spawn(move || {
                 while let Ok(write) = rx.recv() {
                     let result = match write {
-                        Write::Settings(v) => save(&dir, "navigation.json", &v),
+                        Write::Settings(v) => save(&lock, "navigation.json", &v),
                         Write::Task(id, v, ack) => {
-                            let result = save(&dir, &id, &v);
+                            let result = save(&lock, &id, &v);
                             if let Some(ack) = ack {
                                 let response = result
                                     .as_ref()
@@ -288,7 +284,7 @@ impl Store {
                             }
                             result
                         }
-                        Write::Forget(id) => match fs::remove_file(dir.join(id)) {
+                        Write::Forget(id) => match lock.remove(&id) {
                             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
                             other => other,
                         },
@@ -303,7 +299,6 @@ impl Store {
             writer: Writer(tx),
             failed,
             thread: Some(thread),
-            _lock: lock,
         };
         Ok(Loaded {
             store,
@@ -319,19 +314,20 @@ impl Store {
     }
 }
 
-pub(crate) fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
-    let file = crate::platform::read_config(path)?;
-    if file.metadata()?.len() > 16 * 1024 * 1024 {
-        return Err(Error::other("记录过大"));
+pub(crate) fn read<T: serde::de::DeserializeOwned>(file: File) -> io::Result<T> {
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > 16 * 1024 * 1024 {
+        return Err(Error::other("记录不是常规文件或超过 16 MiB"));
     }
     Ok(serde_json::from_reader(std::io::BufReader::new(file))?)
 }
-pub(crate) fn save(dir: &Path, name: &str, data: &impl Serialize) -> io::Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    std::io::Write::write_all(&mut file, &serde_json::to_vec(data)?)?;
-    file.as_file().sync_all()?;
-    file.persist(dir.join(name)).map_err(|e| e.error)?;
-    crate::platform::sync_dir(dir)
+
+pub(crate) fn save(
+    lock: &crate::platform::PrivateLock,
+    name: &str,
+    data: &impl Serialize,
+) -> io::Result<()> {
+    lock.save(name, &serde_json::to_vec(data)?, true)
 }
 
 impl Drop for Store {

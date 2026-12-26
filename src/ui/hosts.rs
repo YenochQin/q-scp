@@ -52,7 +52,7 @@ impl Hosts {
             self.error = "未找到用户配置目录".into();
             return;
         };
-        match profiles::load(&dir) {
+        match profiles::startup(&dir) {
             Ok(prefs) => {
                 self.dir = Some(dir);
                 self.prefs = prefs;

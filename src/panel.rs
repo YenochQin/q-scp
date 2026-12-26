@@ -190,7 +190,16 @@ impl Panel {
         let listing = match result {
             Ok(listing) => listing,
             Err(e) => {
-                self.error = Some(format!("{} · {e}", display(req.path.as_os_str())));
+                let hint = match (&self.endpoint, e.kind()) {
+                    (
+                        Endpoint::Desktop,
+                        io::ErrorKind::NotFound
+                        | io::ErrorKind::PermissionDenied
+                        | io::ErrorKind::NotADirectory,
+                    ) => " · 请检查挂载和访问权限，重新选择目录或返回起始目录",
+                    _ => "",
+                };
+                self.error = Some(format!("{} · {e}{hint}", display(req.path.as_os_str())));
                 return;
             }
         };
@@ -307,7 +316,7 @@ impl Panel {
         ))
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, unix))]
     pub fn batch(&self, other: &Self) -> Result<Batch, &'static str> {
         self.batch_into(other, &Selection::selected(0, self))
     }

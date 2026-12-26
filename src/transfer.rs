@@ -35,6 +35,23 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub(crate) fn check_local_parent(&self) -> std::io::Result<()> {
+        let local = if self.upload { &self.src } else { &self.dst };
+        let path = local
+            .parent()
+            .ok_or_else(|| std::io::Error::other("本机路径无父目录"))?;
+        let dir = crate::platform::pin(path).map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!("本机目录不可用，请检查挂载和访问权限 · {e}"),
+            )
+        })?;
+        if dir.identity()? != self.local_id {
+            return Err(std::io::Error::other("本机目录已更换，请重新选择"));
+        }
+        Ok(())
+    }
+
     pub fn source_space(&self) -> crate::paths::Space {
         crate::paths::Space::for_remote(!self.upload)
     }

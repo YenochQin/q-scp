@@ -68,6 +68,7 @@ pub(super) fn execute(
     }
     let rt = Handle::current();
     let open = rt.block_on(async {
+        plan.check_local_parent()?;
         let stop = async {
             while !control.cancelled.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -165,22 +166,9 @@ impl Worker<'_> {
         self.wake.wake();
     }
 
-    fn local_identity(&self) -> Result<()> {
-        let local = if self.plan.upload {
-            &self.plan.src
-        } else {
-            &self.plan.dst
-        };
-        let dir = crate::platform::pin(parent(local))?;
-        if dir.identity()? != self.plan.local_id {
-            return Err(Error::other("本机目录已更换，请重新选择"));
-        }
-        Ok(())
-    }
-
     fn run(&mut self) {
         self.publish("准备", true);
-        if let Err(e) = self.local_identity() {
+        if let Err(e) = self.plan.check_local_parent() {
             self.report.notes.push(e.to_string());
             if self.report.failures.is_empty() {
                 self.report.failures.push(Item::from(self.plan));
@@ -418,7 +406,10 @@ impl Worker<'_> {
         if depth > 128 {
             return Err(Error::other("超过 128 层目录限制"));
         }
-        self.local_identity()?;
+        self.plan.check_local_parent()?;
+        if !self.plan.upload {
+            crate::platform::destination_name(name(&item.dst))?;
+        }
         let src = self.src.folder(parent(&item.src))?;
         let from = src
             .stat(name(&item.src))?
@@ -503,11 +494,10 @@ impl Worker<'_> {
         if reader.stat(&from.name)? != *from {
             return Err(Error::other("源文件已变化"));
         }
-        let random = getrandom::u64().map_err(|_| Error::other("无法生成临时文件名"))?;
         let temp = self
             .plan
             .target_space()
-            .replace_name(&item.dst, OsStr::new(&format!(".q-scp-{random:016x}.part")));
+            .replace_name(&item.dst, &crate::platform::temporary_name()?);
         self.check()?;
         let mut checkpoint = Checkpoint {
             review_required: false,
@@ -536,7 +526,7 @@ impl Worker<'_> {
             close_in?;
             self.check()?;
             self.publish("校验中", false);
-            self.local_identity()?;
+            self.plan.check_local_parent()?;
             src.recheck(parent(&item.src))?;
             dst.recheck(parent(&item.dst))?;
             if src.stat(&from.name)?.as_ref() != Some(from) || from.size.is_some_and(|n| n != size)

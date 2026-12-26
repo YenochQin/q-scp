@@ -1,9 +1,8 @@
 use super::*;
 use crate::panel::{Move, Panel, Request};
-use std::{
-    ffi::OsString,
-    os::unix::{ffi::OsStringExt, fs::symlink},
-};
+use std::os::unix::fs::symlink;
+#[cfg(target_os = "linux")]
+use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
 fn finish(p: &mut Panel, req: Request) {
     let result = req.local_list(|_| {});
@@ -44,6 +43,7 @@ fn old_reply_cannot_change_loaded_path_or_batch() {
     assert!(!dir.path().join("服务器/data/input.toml").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn raw_names_survive_refresh_and_copy() {
     let (dir, [mut left, right]) = fixture();
@@ -123,6 +123,7 @@ fn same_name_source_changes_and_nested_roots_are_rejected() {
     assert_eq!(fs::read(remote.join("input.toml")).unwrap(), b"old");
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn inject_sftp_fault(d: &Path, fault: &str) -> String {
     let config = d.join("server.conf");
     let normal = fs::read_to_string(&config).unwrap();
@@ -151,4 +152,44 @@ pub(crate) fn inject_sftp_fault(d: &Path, fault: &str) -> String {
         .join("\n");
     fs::write(&config, modified).unwrap();
     normal
+}
+
+#[test]
+fn isolated_tree_roundtrip_and_replaced_root_are_checked() {
+    let (dir, [mut left, mut right]) = fixture();
+    let local = dir.path().join("本机");
+    let remote = dir.path().join("服务器");
+    left.selected.insert(0);
+    let batch = left.batch(&right).unwrap();
+    batch.copy(&batch.entries[0]).unwrap();
+    assert_eq!(
+        fs::read(remote.join("Project_A/.hidden")).unwrap(),
+        b"hidden\n"
+    );
+    assert!(remote.join("Project_A/empty").is_dir());
+    assert_eq!(
+        batch.copy(&batch.entries[0]).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    visit(&mut right, "/");
+    let row = right
+        .listing
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(|e| e.name == "Project_A")
+        .unwrap();
+    right.selected.insert(row);
+    visit(&mut left, "/Project_A/empty");
+    let reverse = right.batch(&left).unwrap();
+    reverse.copy(&reverse.entries[0]).unwrap();
+    assert_eq!(
+        fs::read(local.join("Project_A/empty/Project_A/readme.txt")).unwrap(),
+        b"q-scp\n"
+    );
+    fs::rename(&local, dir.path().join("moved")).unwrap();
+    fs::create_dir(&local).unwrap();
+    assert!(reverse.copy(&reverse.entries[0]).is_err());
+    assert_eq!(fs::read_dir(&local).unwrap().count(), 0);
 }

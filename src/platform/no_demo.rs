@@ -26,12 +26,9 @@ impl Root {
     }
 }
 
-pub(crate) fn copy(
-    _: super::Directory,
-    _: super::Directory,
-    _: &Location,
-    _: &Entry,
-) -> Result<()> {
+pub(crate) fn copy(source: &Location, destination: &Location, _: &Entry) -> Result<()> {
+    source.reopen()?;
+    destination.reopen()?;
     unavailable()
 }
 pub fn scratch() -> Result<tempfile::TempDir> {

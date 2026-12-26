@@ -1,4 +1,4 @@
-use super::{Names, Pinned};
+use super::{Names, Pinned, private::PrivateDirectory};
 use crate::directory::{Entry, Identity, Kind};
 use rustix::fs::{self as sys, AtFlags, FileType, Mode, OFlags, RenameFlags};
 use std::{
@@ -66,7 +66,7 @@ fn names(file: &File) -> Result<Names> {
 }
 
 pub struct Directory(pub(super) File);
-const READ_DIR: OFlags = OFlags::RDONLY
+pub(super) const READ_DIR: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW);
@@ -83,6 +83,24 @@ impl Directory {
     }
 }
 
+pub(super) fn open_strict(path: &Path) -> Result<File> {
+    #[cfg(target_os = "linux")]
+    let fd = sys::openat2(
+        sys::CWD,
+        path,
+        READ_DIR,
+        Mode::empty(),
+        sys::ResolveFlags::NO_SYMLINKS,
+    )?;
+    #[cfg(target_os = "macos")]
+    let fd = sys::open(
+        path,
+        OFlags::CLOEXEC | OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW_ANY,
+        Mode::empty(),
+    )?;
+    Ok(fd.into())
+}
+
 pub fn pin(path: &Path) -> Result<Box<dyn Pinned>> {
     #[cfg(target_os = "linux")]
     let fd = sys::openat2(
@@ -93,8 +111,10 @@ pub fn pin(path: &Path) -> Result<Box<dyn Pinned>> {
         sys::ResolveFlags::NO_SYMLINKS,
     )?;
     #[cfg(target_os = "macos")]
-    let fd = sys::open(path, READ_DIR | OFlags::NOFOLLOW_ANY, Mode::empty())?;
-    Ok(Box::new(Directory(fd.into())))
+    let fd = open_strict(path)?;
+    #[cfg(target_os = "linux")]
+    let fd = File::from(fd);
+    Ok(Box::new(Directory(fd)))
 }
 
 fn leaf(name: &OsStr) -> Result<&OsStr> {
@@ -159,6 +179,7 @@ impl Pinned for Directory {
         Ok(sys::unlinkat(&self.0, leaf(name)?, AtFlags::empty())?)
     }
     fn commit(&self, temp: &OsStr, name: &OsStr, replace: bool) -> Result<()> {
+        super::destination_name(name)?;
         let (temp, name) = (leaf(temp)?, leaf(name)?);
         if replace {
             sys::renameat(&self.0, temp, &self.0, name)?;
@@ -173,26 +194,68 @@ pub fn set_mode(file: &File, mode: u16) -> Result<()> {
     file.set_permissions(fs::Permissions::from_mode(mode.into()))
 }
 
-pub(super) fn lock_file(dir: &Path, name: &str) -> Result<File> {
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(dir)?;
-    let meta = fs::symlink_metadata(dir)?;
-    if !meta.is_dir()
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.permissions().mode() & 0o077 != 0
-    {
+pub(super) fn private_dir(path: &Path, create: bool) -> Result<Box<dyn PrivateDirectory>> {
+    if create {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(path)?;
+    }
+    let dir = Directory::browse(path)?;
+    let meta = dir.0.metadata()?;
+    if meta.uid() != rustix::process::geteuid().as_raw() || meta.permissions().mode() & 0o077 != 0 {
         return Err(Error::other("目录需为当前用户私有目录（0700）"));
     }
-    File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
-        .open(dir.join(name))
+    Ok(Box::new(dir))
+}
+
+impl PrivateDirectory for Directory {
+    fn lock_file(&self, name: &OsStr) -> Result<File> {
+        let file = File::from(sys::openat(
+            &self.0,
+            leaf(name)?,
+            OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::from_raw_mode(0o600),
+        )?);
+        let m = file.metadata()?;
+        if !m.is_file()
+            || m.uid() != rustix::process::geteuid().as_raw()
+            || m.nlink() != 1
+            || m.mode() & 0o077 != 0
+        {
+            return Err(Error::other("锁文件不是当前用户的私有常规文件"));
+        }
+        Ok(file)
+    }
+    fn file_identity(&self, file: &File) -> Result<Identity> {
+        Ok((&file.metadata()?).into())
+    }
+    fn names(&self) -> Result<Names> {
+        names(&self.0)
+    }
+    fn sync(&self) -> Result<()> {
+        self.0.sync_all()
+    }
+}
+
+pub fn legacy_preferences(path: &Path) -> Result<Option<File>> {
+    let read = || -> Result<File> {
+        let dir = private_dir(path, false)?;
+        let file = dir.open(OsStr::new("servers.json"))?;
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.mode() & 0o077 != 0
+        {
+            return Err(Error::other("旧服务器配置不是当前用户的私有文件"));
+        }
+        Ok(file)
+    };
+    match read() {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn read_config(path: &Path) -> Result<File> {
@@ -200,7 +263,4 @@ pub fn read_config(path: &Path) -> Result<File> {
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
         .open(path)
-}
-pub fn sync_dir(path: &Path) -> Result<()> {
-    File::open(path)?.sync_all()
 }

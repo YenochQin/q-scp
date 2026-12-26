@@ -91,23 +91,51 @@ impl Preferences {
 
 pub use crate::platform::config_dir;
 
-pub fn load(dir: &Path) -> io::Result<Preferences> {
-    let prefs: Preferences = match state::read(&dir.join("servers.json")) {
-        Ok(v) => v,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Preferences::default()),
-        Err(_) => {
-            return Err(Error::other(
-                "无法读取 servers.json，请检查权限或 JSON 格式",
-            ));
-        }
+pub fn startup(dir: &Path) -> io::Result<Preferences> {
+    if let Some(legacy) = crate::platform::legacy_config(dir) {
+        migrate(dir, &legacy)?;
+    }
+    load(dir)
+}
+
+// Only preferences are portable. Navigation, interrupted transfers, keys and
+// trust files remain at their original locations.
+fn migrate(dir: &Path, legacy: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(dir.join("servers.json")) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let Some(file) = crate::platform::legacy_preferences(legacy)? else {
+        return Ok(());
     };
+    let prefs: Preferences = state::read(file)?;
+    prefs.validate()?;
+    let lock = crate::platform::PrivateLock::acquire(dir, ".servers.lock", "另一实例正在迁移配置")?;
+    match lock.save("servers.json", &serde_json::to_vec(&prefs)?, false) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    }
+}
+
+pub fn load(dir: &Path) -> io::Result<Preferences> {
+    let prefs: Preferences =
+        match crate::platform::read_config(&dir.join("servers.json")).and_then(state::read) {
+            Ok(v) => v,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Preferences::default()),
+            Err(_) => {
+                return Err(Error::other(
+                    "无法读取 servers.json，请检查权限或 JSON 格式",
+                ));
+            }
+        };
     prefs.validate()?;
     Ok(prefs)
 }
 
 pub fn save(dir: &Path, previous: &Preferences, next: &Preferences) -> io::Result<()> {
     next.validate()?;
-    let _lock = crate::platform::PrivateLock::acquire(
+    let lock = crate::platform::PrivateLock::acquire(
         dir,
         ".servers.lock",
         "另一实例正在保存配置，请稍后重试",
@@ -115,7 +143,7 @@ pub fn save(dir: &Path, previous: &Preferences, next: &Preferences) -> io::Resul
     if load(dir)? != *previous {
         return Err(Error::other("配置已在外部修改，请重启后重试"));
     }
-    state::save(dir, "servers.json", next)
+    state::save(&lock, "servers.json", next)
 }
 
 #[derive(Default)]
@@ -285,6 +313,34 @@ mod tests {
         assert_eq!(aliases.skipped, 1);
         assert!(!marker.exists());
         assert_eq!(fs::read_to_string(ssh.join("config")).unwrap(), config);
+    }
+
+    #[test]
+    fn migration_is_exclusive_private_and_does_not_import_recovery_or_ssh_files() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join(".config/q-scp");
+        let dst = root.path().join("Library/Application Support/q-scp/config");
+        migrate(&dst, &src).unwrap();
+        assert!(!dst.exists());
+        let first = Preferences {
+            local_start: "~/work".into(),
+            remote_start: "/data".into(),
+            ..Default::default()
+        };
+        save(&src, &Preferences::default(), &first).unwrap();
+        fs::write(src.join("task-old.json"), b"unrelated").unwrap();
+        fs::write(src.join("id_ed25519"), b"unrelated").unwrap();
+        let original = fs::read(src.join("servers.json")).unwrap();
+        migrate(&dst, &src).unwrap();
+        assert_eq!(load(&dst).unwrap().remote_start, "/data");
+        assert!(!dst.join("task-old.json").exists());
+        assert!(!dst.join("id_ed25519").exists());
+        save(&dst, &first, &Preferences::default()).unwrap();
+        migrate(&dst, &src).unwrap();
+        assert!(load(&dst).unwrap().remote_start.is_empty());
+        assert_eq!(fs::read(src.join("servers.json")).unwrap(), original);
+        fs::set_permissions(src.join("servers.json"), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(migrate(&root.path().join("other"), &src).is_err());
     }
 
     #[test]

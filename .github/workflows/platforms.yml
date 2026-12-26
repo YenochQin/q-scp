@@ -29,6 +29,16 @@ jobs:
       - name: Run portable tests
         if: success() || failure()
         run: cargo test --locked --target aarch64-apple-darwin --all-targets
+      - name: Check APFS volumes and mount boundaries
+        if: success() || failure()
+        timeout-minutes: 5
+        run: python3 scripts/test-macos-filesystem.py
+      - name: Verify ARM64 release binary
+        if: success() || failure()
+        run: |
+          cargo build --locked --release --target aarch64-apple-darwin --bin q-scp
+          lipo -verify_arch arm64 target/aarch64-apple-darwin/release/q-scp
+          target/aarch64-apple-darwin/release/q-scp --check
   windows-x64:
     runs-on: windows-2025
     timeout-minutes: 25
