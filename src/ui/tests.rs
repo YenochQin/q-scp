@@ -219,7 +219,7 @@ fn desktop_ssh_disconnect_and_reconnect_over_tcp() {
     fs::write(home.join("深层/remote.txt"), "1").unwrap();
     f.app = Browser::desktop(local.clone(), f._runtime.handle().clone());
     f.ctx = Context::new(Theme::light());
-    f.app.server.as_mut().unwrap().target.config = Some(conf);
+    f.app.server.as_mut().unwrap().current.target.config = Some(conf);
     f.settle();
     f.key(Key::SelectAll);
     assert_eq!(f.app.panels[0].selected.len(), 2);
@@ -229,11 +229,17 @@ fn desktop_ssh_disconnect_and_reconnect_over_tcp() {
     f.click(962., 108.);
     f.ctx.input.text.push_str(&port.to_string());
     f.frame();
-    assert_eq!(f.app.server.as_ref().unwrap().target.host, "fixture");
-    assert_eq!(f.app.server.as_ref().unwrap().target.port, port.to_string());
+    assert_eq!(
+        f.app.server.as_ref().unwrap().current.target.host,
+        "fixture"
+    );
+    assert_eq!(
+        f.app.server.as_ref().unwrap().current.target.port,
+        port.to_string()
+    );
     for attempt in 0..2 {
         f.click(1058., 108.);
-        assert!(f.app.server.as_ref().unwrap().phase == Phase::Connecting);
+        assert!(f.app.server.as_ref().unwrap().current.phase == Phase::Connecting);
         let start = Instant::now();
         let socket = loop {
             match listener.accept() {
@@ -254,7 +260,9 @@ fn desktop_ssh_disconnect_and_reconnect_over_tcp() {
             .stdout(OwnedFd::from(socket.try_clone().unwrap()))
             .spawn()
             .unwrap();
-        f.wait_for(|b| b.panels[1].ready() && b.server.as_ref().unwrap().phase == Phase::Online);
+        f.wait_for(|b| {
+            b.panels[1].ready() && b.server.as_ref().unwrap().current.phase == Phase::Online
+        });
         if attempt == 0 {
             assert_eq!(f.app.panels[1].path(), home);
             f.ctx.input.push_shortcut(Shortcut::command('l'));
@@ -272,7 +280,12 @@ fn desktop_ssh_disconnect_and_reconnect_over_tcp() {
             assert!(!local.join("remote.txt").exists());
             assert!(f.app.panels[1].batch(&f.app.panels[0]).is_err());
             socket.shutdown(Shutdown::Both).unwrap();
-            f.wait_for(|b| matches!(b.server.as_ref().unwrap().phase, Phase::Offline(Some(_))));
+            f.wait_for(|b| {
+                matches!(
+                    b.server.as_ref().unwrap().current.phase,
+                    Phase::Offline(Some(_))
+                )
+            });
             assert!(!f.app.panels[1].ready());
             assert_eq!(f.app.panels[1].listing.as_ref().unwrap().entries.len(), 1);
             fs::write(home.join("深层/new.txt"), "2").unwrap();
@@ -282,7 +295,7 @@ fn desktop_ssh_disconnect_and_reconnect_over_tcp() {
             assert_eq!(f.app.panels[0].selected.len(), 2);
             f.click(1058., 66.);
             assert!(matches!(
-                f.app.server.as_ref().unwrap().phase,
+                f.app.server.as_ref().unwrap().current.phase,
                 Phase::Offline(None)
             ));
         }
@@ -307,7 +320,7 @@ fn missing_restored_folder_requires_explicit_navigation() {
     let mut f = Fixture::new();
     f.app = Browser::desktop(f.dir.path().join("本机"), f._runtime.handle().clone());
     f.ctx = Context::new(Theme::light().with_accent(cpui::Color::hex(0x126a74)));
-    f.app.server.as_mut().unwrap().target = crate::remote::Target {
+    f.app.server.as_mut().unwrap().current.target = crate::remote::Target {
         host: "fixture".into(),
         port: String::new(),
         config: Some(temp.path().join("client.conf")),
@@ -343,7 +356,7 @@ fn connected_browser(restricted: bool) -> (tempfile::TempDir, Fixture) {
     let mut f = Fixture::new();
     f.app = Browser::desktop(f.dir.path().join("本机"), f._runtime.handle().clone());
     f.ctx = Context::new(Theme::light().with_accent(cpui::Color::hex(0x126a74)));
-    f.app.server.as_mut().unwrap().target = crate::remote::Target {
+    f.app.server.as_mut().unwrap().current.target = crate::remote::Target {
         host: "fixture".into(),
         port: String::new(),
         config: Some(temp.path().join("client.conf")),
@@ -433,7 +446,7 @@ fn sftp_waiting_conflict_does_not_block_browsing_or_follow_new_server() {
     let second = crate::support::fixture(false, true).unwrap();
     let server = f.app.server.as_mut().unwrap();
     server.disconnect(&mut f.app.panels[1], None);
-    server.target.config = Some(second.path().join("client.conf"));
+    server.current.target.config = Some(second.path().join("client.conf"));
     server.start(
         &mut f.app.panels[1],
         &f.app.runtime,
@@ -653,7 +666,7 @@ fn favorites_and_navigation_survive_restart_without_connecting() {
     assert!(f.app.panels[0].hidden);
     assert_eq!(f.app.panels[0].back, vec![home.clone()]);
     assert_eq!(f.app.panels[0].favorites, vec![home.join("Project_A")]);
-    assert!(f.app.server.as_ref().unwrap().session.is_none());
+    assert!(f.app.server.as_ref().unwrap().current.session.is_none());
     f.app = browser();
     std::fs::rename(home.join("Project_A"), home.join("moved")).unwrap();
     f.app = browser().with_state(Store::at(state));
@@ -805,6 +818,7 @@ fn restart_requires_explicit_reconnect_and_retransfer() {
         .server
         .as_ref()
         .unwrap()
+        .current
         .resolved
         .as_ref()
         .unwrap()
@@ -829,8 +843,8 @@ fn restart_requires_explicit_reconnect_and_retransfer() {
     f.ctx = Context::new(Theme::light());
     f.settle();
     assert!(f.app.queue.jobs.is_empty() && f.app.state.records.len() == 1);
-    assert!(f.app.server.as_ref().unwrap().session.is_none());
-    f.app.server.as_mut().unwrap().target = host.target;
+    assert!(f.app.server.as_ref().unwrap().current.session.is_none());
+    f.app.server.as_mut().unwrap().current.target = host.target;
     f.click(1058., 108.);
     f.wait_for(|b| b.panels[1].ready());
     assert!(f.app.queue.jobs.is_empty() && !data.join("input.toml").exists());
@@ -867,9 +881,9 @@ fn reconnect_restores_only_the_matching_endpoint() {
     f.ctx = Context::new(Theme::light());
     f.settle();
     let server = f.app.server.as_mut().unwrap();
-    assert_eq!(server.target.host, "fixture");
-    assert!(server.session.is_none());
-    server.target.config = Some(config);
+    assert_eq!(server.current.target.host, "fixture");
+    assert!(server.current.session.is_none());
+    server.current.target.config = Some(config);
     f.click(1058., 108.);
     f.wait_for(|b| b.panels[1].ready());
     assert_eq!(f.app.panels[1].path(), deep);

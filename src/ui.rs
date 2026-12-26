@@ -50,7 +50,7 @@ pub struct Browser {
     copying: bool,
     status: String,
     queue: Queue,
-    refresh_after: [Option<PathBuf>; 2],
+    local_refresh: Option<PathBuf>,
     last_f5: Option<(usize, std::time::Instant)>,
     exit: Exit,
     state: places::Persistence,
@@ -69,7 +69,7 @@ impl Browser {
         ];
         let mut server = Server::default();
         if !crate::dependencies::available("ssh") {
-            server.phase = Phase::Offline(Some(crate::remote::Failure::Missing));
+            server.current.phase = Phase::Offline(Some(crate::remote::Failure::Missing));
         }
         Self::init(panels, "SSH / SFTP", runtime, Some(server))
     }
@@ -101,7 +101,7 @@ impl Browser {
                 "同名不覆盖 · 复制文件夹时包含隐藏项".into()
             },
             queue: Queue::default(),
-            refresh_after: [None, None],
+            local_refresh: None,
             last_f5: None,
             exit: Exit::Open,
             state: Default::default(),
@@ -111,7 +111,11 @@ impl Browser {
 
     fn load(&self, ui: &Ui<'_>, side: usize, request: Request) {
         if matches!(request.endpoint, Endpoint::Remote(_)) {
-            if let Some(session) = self.server.as_ref().and_then(|s| s.session.as_ref()) {
+            if let Some(session) = self
+                .server
+                .as_ref()
+                .and_then(|s| s.current.session.as_ref())
+            {
                 session.load(request);
             }
             return;
@@ -134,7 +138,11 @@ impl Browser {
             Endpoint::Desktop => None,
             Endpoint::Disconnected => return,
             Endpoint::Remote(_) => {
-                if let Some(session) = self.server.as_ref().and_then(|s| s.session.as_ref()) {
+                if let Some(session) = self
+                    .server
+                    .as_ref()
+                    .and_then(|s| s.current.session.as_ref())
+                {
                     session.queries.send_replace(Some(query));
                 }
                 return;
@@ -182,27 +190,24 @@ impl Browser {
             let job = &self.queue.jobs[i];
             let side = job.plan.target_side();
             let p = &self.panels[side];
-            let matches = side == 0
-                || self.server.as_ref().is_some_and(|s| {
-                    s.phase == Phase::Online && s.resolved.as_ref() == Some(&job.plan.host)
-                });
             let dest = &job.result.as_ref().unwrap().destination;
-            if matches
-                && !dest.as_os_str().is_empty()
-                && (dest.parent() == Some(p.path()) || p.path().starts_with(dest))
-            {
-                self.refresh_after[side] = Some(p.path().to_owned());
+            if dest.as_os_str().is_empty() {
+                continue;
+            }
+            if side == 1 {
+                if let Some(server) = &mut self.server {
+                    server.notify_transfer(p, &job.plan.host, dest);
+                }
+            } else if dest.parent() == Some(p.path()) || p.path().starts_with(dest) {
+                self.local_refresh = Some(p.path().to_owned());
             }
         }
-        // Coalesce completions without losing a second update during an in-flight refresh.
-        for side in 0..2 {
-            if !self.panels[side].loading
-                && let Some(path) = self.refresh_after[side].take()
-                && self.panels[side].path() == path
-                && self.panels[side].ready()
-            {
-                self.refresh(ui, side);
-            }
+        if !self.panels[0].loading
+            && let Some(path) = self.local_refresh.take()
+            && self.panels[0].path() == path
+            && self.panels[0].ready()
+        {
+            self.refresh(ui, 0);
         }
         if self.exit == Exit::Waiting && !self.queue.busy() {
             ui.quit();
@@ -233,22 +238,22 @@ impl Browser {
         let Some(server) = &mut self.server else {
             return;
         };
-        if server.disconnect_requested || server.drain {
+        if server.current.disconnect_requested || server.current.drain {
             let mut related = self
                 .queue
                 .jobs
                 .iter_mut()
-                .filter(|j| j.active() && Some(&j.plan.host) == server.resolved.as_ref())
+                .filter(|j| j.active() && Some(&j.plan.host) == server.current.resolved.as_ref())
                 .peekable();
             if related.peek().is_none() {
                 server.disconnect(&mut self.panels[1], None);
-            } else if server.disconnect_requested {
+            } else if server.current.disconnect_requested {
                 let mut disconnect = false;
                 ui.row().w_fill().gap(6).p(6).items_center().children(|ui| {
                     ui.text("当前服务器有活动任务").text_sm();
                     if ui.button("传完断开").small().clicked() {
-                        server.drain = true;
-                        server.disconnect_requested = false;
+                        server.current.drain = true;
+                        server.current.disconnect_requested = false;
                     }
                     if ui.button("切换服务器，保留任务").small().clicked() {
                         disconnect = true;
@@ -257,11 +262,11 @@ impl Browser {
                         for job in related {
                             job.cancel();
                         }
-                        server.drain = true;
-                        server.disconnect_requested = false;
+                        server.current.drain = true;
+                        server.current.disconnect_requested = false;
                     }
                     if ui.button("返回").small().clicked() {
-                        server.disconnect_requested = false;
+                        server.current.disconnect_requested = false;
                     }
                 });
                 if disconnect {
@@ -274,11 +279,11 @@ impl Browser {
     fn copy(&mut self, ui: &mut Ui<'_>, selection: Selection) {
         let source = selection.source;
         if let Some(s) = &self.server {
-            if s.phase == Phase::Online
-                && !s.drain
-                && !s.disconnect_requested
+            if s.current.phase == Phase::Online
+                && !s.current.drain
+                && !s.current.disconnect_requested
                 && self.exit == Exit::Open
-                && let Some(host) = &s.resolved
+                && let Some(host) = &s.current.resolved
             {
                 if let Err(reason) = self.queue.enqueue(&self.panels, &selection, host) {
                     self.status = reason.into();
@@ -729,12 +734,14 @@ impl App for Browser {
         self.drain(ui);
         self.update_jobs(ui);
         if let Some(server) = &mut self.server {
-            let was_online = server.phase == Phase::Online;
-            server.poll(&mut self.panels[1]);
-            if !was_online && server.phase == Phase::Online {
+            let was_online = server.current.phase == Phase::Online;
+            server.poll(&mut self.panels[1], &self.queue);
+            if (!was_online || std::mem::take(&mut server.focus_on_switch))
+                && server.current.phase == Phase::Online
+            {
                 self.focus = Some(1);
             }
-            if server.phase != Phase::Online {
+            if server.current.phase != Phase::Online {
                 self.active = 0;
             }
         }
@@ -742,7 +749,7 @@ impl App for Browser {
         let connected = self
             .server
             .as_ref()
-            .is_none_or(|s| s.phase == Phase::Online);
+            .is_none_or(|s| s.current.phase == Phase::Online);
         let width = ui.window_size().0;
         let available = width - 152.;
         if !self.started {
@@ -783,7 +790,7 @@ impl App for Browser {
                 && self
                     .server
                     .as_ref()
-                    .is_none_or(|s| !s.drain && !s.disconnect_requested)
+                    .is_none_or(|s| !s.current.drain && !s.current.disconnect_requested)
                 && self.panels[i].check(&self.panels[1 - i]).is_ok()
         });
         let left_width = self.split.clamp(285., (available - 285.).max(285.));
@@ -912,14 +919,18 @@ impl App for Browser {
                         .truncate();
                 });
                 let dest = d.hint([left, right], [a, b]);
-                if let Some(host) = self.server.as_ref().and_then(|s| s.resolved.as_ref()) {
+                if let Some(host) = self
+                    .server
+                    .as_ref()
+                    .and_then(|s| s.current.resolved.as_ref())
+                {
                     format!("{} · {dest}", host.address)
                 } else {
                     dest
                 }
             } else if let Some(server) = &self.server {
                 if connected
-                    && let Some(host) = &server.resolved
+                    && let Some(host) = &server.current.resolved
                     && let Ok(path) = source.hint(dest)
                 {
                     let direction = if side == 0 {

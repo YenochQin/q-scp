@@ -40,7 +40,7 @@ impl Browser {
                     server.history = settings.hosts.into_iter().collect();
                     if let Some(target) = settings.last.filter(|t| t.validate().is_ok()) {
                         server.last = Some(target.clone());
-                        server.target = target;
+                        server.current.target = target;
                     }
                 }
                 self.queue.writer = Some(store.writer.clone());
@@ -184,9 +184,11 @@ pub(super) fn recovery(
                 let plan = &record.plan;
                 let host = server
                     .filter(|s| {
-                        s.phase == super::Phase::Online && !s.disconnect_requested && !s.drain
+                        s.current.phase == super::Phase::Online
+                            && !s.current.disconnect_requested
+                            && !s.current.drain
                     })
-                    .and_then(|s| s.resolved.as_ref())
+                    .and_then(|s| s.current.resolved.as_ref())
                     .filter(|h| record.matches(h, &right.home));
                 ui.column()
                     .w_fill()
