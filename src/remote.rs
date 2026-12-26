@@ -1,7 +1,7 @@
 //! One task owns one SSH child. Each new connection gets fresh channels.
 mod ssh;
 use crate::{
-    directory::{Entry, Kind, Listing},
+    directory::{Entry, Listing},
     panel::Request,
 };
 use cpui::Waker;
@@ -75,53 +75,101 @@ async fn run(target: Target, mut requests: Requests, output: &Output) -> Result<
         _=requests.changed()=>return Ok(()),
     };
     output.send(Event::Resolved(config.identity.clone())).await;
-    let mut child = target
-        .command(false)
-        .spawn()
-        .map_err(|_| Failure::Missing)?;
-    let diagnostics = tokio::spawn(ssh::diagnose(child.stderr.take().unwrap(), config));
-    let stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let handshake = async move {
-        let sftp = Sftp::new(stdin, stdout, Default::default())
-            .await
-            .map_err(|_| Failure::Subsystem)?;
-        let home = sftp
-            .fs()
-            .canonicalize(".")
-            .await
-            .map_err(|_| Failure::Subsystem)?;
-        if !home.is_absolute() || home.as_os_str().as_encoded_bytes().contains(&0) {
-            return Err(Failure::Subsystem);
-        }
-        Ok((sftp, home))
-    };
+    let mut transport = Transport::spawn(config)?;
     let result = async {
         let (sftp, home) = tokio::select! {
-            r=timeout(Duration::from_secs(25),handshake)=>r.map_err(|_|Failure::Timeout)??,
+            r=transport.handshake()=>r?,
             _=requests.changed()=>return Ok(()),
         };
         output.send(Event::Connected(home)).await;
         tokio::select! {
-            _=child.wait()=>Err(Failure::Disconnected),
+            _=transport.child.wait()=>Err(Failure::Disconnected),
             result=browse(&sftp,&mut requests,output)=>result,
         }
     }
     .await;
-
-    // Dropping the SFTP stream normally closes stdin. Bound shutdown if ssh is stuck.
-    if timeout(Duration::from_millis(500), child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.kill().await;
-    }
-    let diagnostic = timeout(Duration::from_secs(1), diagnostics)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten();
+    let diagnostic = transport.finish().await;
     result.map_err(|fallback| diagnostic.unwrap_or(fallback))
+}
+
+pub struct Transport {
+    child: tokio::process::Child,
+    diagnostics: JoinHandle<Option<Failure>>,
+}
+
+impl Transport {
+    fn spawn(config: ssh::Config) -> Result<Self, Failure> {
+        let mut child = config
+            .identity
+            .target
+            .command(false)
+            .spawn()
+            .map_err(|_| Failure::Missing)?;
+        let diagnostics = tokio::spawn(ssh::diagnose(child.stderr.take().unwrap(), config));
+        Ok(Self { child, diagnostics })
+    }
+
+    async fn handshake(&mut self) -> Result<(Sftp, PathBuf), Failure> {
+        let stdin = self.child.stdin.take().unwrap();
+        let stdout = self.child.stdout.take().unwrap();
+        timeout(Duration::from_secs(25), async move {
+            let sftp = Sftp::new(stdin, stdout, Default::default())
+                .await
+                .map_err(|_| Failure::Subsystem)?;
+            let home = sftp
+                .fs()
+                .canonicalize(".")
+                .await
+                .map_err(|_| Failure::Subsystem)?;
+            if !home.is_absolute() || home.as_os_str().as_encoded_bytes().contains(&0) {
+                return Err(Failure::Subsystem);
+            }
+            Ok((sftp, home))
+        })
+        .await
+        .map_err(|_| Failure::Timeout)?
+    }
+
+    pub async fn transfer(expected: &Identity, home: &Path) -> io::Result<(Self, Sftp)> {
+        let config = expected
+            .target
+            .resolve()
+            .await
+            .map_err(|e| io::Error::other(e.message()))?;
+        if config.identity != *expected {
+            return Err(io::Error::other(
+                "SSH 配置对应的主机、用户或端口已变更，请重新连接",
+            ));
+        }
+        let mut transport = Self::spawn(config).map_err(|e| io::Error::other(e.message()))?;
+        match transport.handshake().await {
+            Ok((sftp, path)) if path == home => Ok((transport, sftp)),
+            Ok((sftp, _)) => {
+                drop(sftp);
+                transport.finish().await;
+                Err(io::Error::other("SFTP 起始目录已变化，请重新连接"))
+            }
+            Err(e) => Err(io::Error::other(
+                transport.finish().await.unwrap_or(e).message(),
+            )),
+        }
+    }
+
+    pub async fn finish(mut self) -> Option<Failure> {
+        if timeout(Duration::from_millis(500), self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.kill().await;
+        }
+        match timeout(Duration::from_secs(1), &mut self.diagnostics).await {
+            Ok(result) => result.ok().flatten(),
+            Err(_) => {
+                self.diagnostics.abort();
+                None
+            }
+        }
+    }
 }
 
 async fn browse(sftp: &Sftp, requests: &mut Requests, output: &Output) -> Result<(), Failure> {
@@ -145,7 +193,7 @@ async fn browse(sftp: &Sftp, requests: &mut Requests, output: &Output) -> Result
     Ok(())
 }
 
-fn child_name(path: &Path) -> io::Result<bool> {
+pub(crate) fn child_name(path: &Path) -> io::Result<bool> {
     let bytes = path.as_os_str().as_encoded_bytes();
     match bytes {
         b"." | b".." => Ok(false),
@@ -190,20 +238,7 @@ async fn list(sftp: &Sftp, req: &Request, output: &Output) -> Result<io::Result<
         if !req.hidden && name.as_encoded_bytes().starts_with(b".") {
             continue;
         }
-        let attr = item.metadata();
-        let kind = match attr.file_type() {
-            Some(t) if t.is_dir() => Kind::Directory,
-            Some(t) if t.is_file() => Kind::File,
-            Some(t) if t.is_symlink() => Kind::Link,
-            Some(_) => Kind::Unsupported,
-            None => Kind::Unknown,
-        };
-        entries.push(Entry::remote(
-            name.to_owned(),
-            kind,
-            attr.len(),
-            attr.modified().map(|m| m.into_raw()),
-        ));
+        entries.push(Entry::from_sftp(name, item.metadata()));
         // One bounded preview, then a complete sorted list. Never clone the entire tree.
         if entries.len() == 64 {
             let mut preview = Listing::new(req.path.clone(), entries.clone(), None);

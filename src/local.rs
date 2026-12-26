@@ -95,7 +95,10 @@ impl Root {
 }
 
 pub fn desktop(path: &Path, hidden: bool) -> io::Result<Listing> {
-    read_entries(path, path, hidden, None)
+    let dir = open_root(path)?;
+    let mut listing = read_entries(path, &proc_path(&dir), hidden, None)?;
+    listing.local_id = Some((&dir.metadata()?).into());
+    Ok(listing)
 }
 
 fn read_entries(
@@ -159,7 +162,7 @@ fn copy_item(parent: &File, entry: &Entry, target: &Path, depth: usize) -> io::R
     if depth > 128 {
         return Err(Error::other("超过原型的 128 层目录限制"));
     }
-    if entry.kind == Kind::Unsupported {
+    if !matches!(entry.kind, Kind::File | Kind::Directory) {
         return Err(Error::other("原型不复制链接或特殊文件"));
     }
     let mut source = open(

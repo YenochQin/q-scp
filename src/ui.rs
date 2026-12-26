@@ -1,6 +1,17 @@
 use crate::directory::{Kind, Listing, display};
 use crate::local::Root;
 mod server;
+mod tasks;
+use crate::transfer::Queue;
+
+#[derive(Default, PartialEq)]
+enum Exit {
+    #[default]
+    Open,
+    Confirm,
+    Waiting,
+}
+
 use crate::panel::{Endpoint, Move, Panel, Request};
 use cpui::{App, IconName, Key, Shortcut, TableColumn, Ui, Window};
 use server::{Phase, Server};
@@ -33,6 +44,10 @@ pub struct Browser {
     split: f32,
     copying: bool,
     status: String,
+    queue: Queue,
+    refresh_after: [Option<PathBuf>; 2],
+    last_f5: Option<(usize, std::time::Instant)>,
+    exit: Exit,
 }
 
 impl Browser {
@@ -49,7 +64,7 @@ impl Browser {
         if !crate::remote::available() {
             server.phase = Phase::Offline(Some(crate::remote::Failure::Missing));
         }
-        Self::init(panels, "SSH / SFTP · 只读浏览", runtime, Some(server))
+        Self::init(panels, "SSH / SFTP", runtime, Some(server))
     }
 
     fn init(
@@ -59,6 +74,7 @@ impl Browser {
         server: Option<Server>,
     ) -> Self {
         let (tx, rx) = mpsc::sync_channel(8);
+        let desktop = server.is_some();
         Self {
             panels,
             server,
@@ -71,7 +87,15 @@ impl Browser {
             focus: Some(0),
             split: 0.,
             copying: false,
-            status: "同名不覆盖 · 复制文件夹时包含隐藏项".into(),
+            status: if desktop {
+                String::new()
+            } else {
+                "同名不覆盖 · 复制文件夹时包含隐藏项".into()
+            },
+            queue: Queue::default(),
+            refresh_after: [None, None],
+            last_f5: None,
+            exit: Exit::Open,
         }
     }
 
@@ -117,8 +141,119 @@ impl Browser {
         }
     }
 
-    fn copy(&mut self, ui: &Ui<'_>, source: usize) {
-        if self.server.is_some() || self.copying {
+    fn update_jobs(&mut self, ui: &mut Ui<'_>) {
+        let finished = self.queue.pump(&self.runtime, ui.waker());
+        for i in finished {
+            let job = &self.queue.jobs[i];
+            let side = job.plan.target_side();
+            let p = &self.panels[side];
+            let matches = side == 0
+                || self.server.as_ref().is_some_and(|s| {
+                    s.phase == Phase::Online && s.resolved.as_ref() == Some(&job.plan.host)
+                });
+            let dest = &job.result.as_ref().unwrap().destination;
+            if matches
+                && !dest.as_os_str().is_empty()
+                && (dest.parent() == Some(p.path()) || p.path().starts_with(dest))
+            {
+                self.refresh_after[side] = Some(p.path().to_owned());
+            }
+        }
+        // Coalesce completions without losing a second update during an in-flight refresh.
+        for side in 0..2 {
+            if !self.panels[side].loading
+                && let Some(path) = self.refresh_after[side].take()
+                && self.panels[side].path() == path
+                && self.panels[side].ready()
+            {
+                self.refresh(ui, side);
+            }
+        }
+        if self.exit == Exit::Waiting && !self.queue.busy() {
+            ui.quit();
+            return;
+        }
+        if self.exit == Exit::Confirm {
+            ui.row().w_fill().gap(8).p(8).items_center().children(|ui| {
+                ui.text("仍有传输任务");
+                if ui.button("传完退出").clicked() {
+                    self.exit = Exit::Waiting;
+                }
+                if ui.button("取消任务并退出").danger().clicked() {
+                    self.exit = Exit::Waiting;
+                    self.queue.cancel_all();
+                }
+                if ui.button("返回").clicked() {
+                    self.exit = Exit::Open;
+                }
+            });
+        } else if self.exit == Exit::Waiting {
+            ui.row().gap(8).items_center().children(|ui| {
+                ui.text("任务结束后退出，等待中的冲突仍需处理");
+                if ui.button("返回").small().clicked() {
+                    self.exit = Exit::Open;
+                }
+            });
+        }
+        let Some(server) = &mut self.server else {
+            return;
+        };
+        if server.disconnect_requested || server.drain {
+            let mut related = self
+                .queue
+                .jobs
+                .iter_mut()
+                .filter(|j| j.active() && Some(&j.plan.host) == server.resolved.as_ref())
+                .peekable();
+            if related.peek().is_none() {
+                server.disconnect(&mut self.panels[1], None);
+            } else if server.disconnect_requested {
+                let mut disconnect = false;
+                ui.row().w_fill().gap(6).p(6).items_center().children(|ui| {
+                    ui.text("当前服务器有活动任务").text_sm();
+                    if ui.button("传完断开").small().clicked() {
+                        server.drain = true;
+                        server.disconnect_requested = false;
+                    }
+                    if ui.button("切换服务器，保留任务").small().clicked() {
+                        disconnect = true;
+                    }
+                    if ui.button("取消任务并断开").small().danger().clicked() {
+                        for job in related {
+                            job.cancel();
+                        }
+                        server.drain = true;
+                        server.disconnect_requested = false;
+                    }
+                    if ui.button("返回").small().clicked() {
+                        server.disconnect_requested = false;
+                    }
+                });
+                if disconnect {
+                    server.disconnect(&mut self.panels[1], None);
+                }
+            }
+        }
+    }
+
+    fn copy(&mut self, ui: &mut Ui<'_>, source: usize) {
+        if let Some(s) = &self.server {
+            if s.phase == Phase::Online
+                && !s.drain
+                && !s.disconnect_requested
+                && self.exit == Exit::Open
+                && let Some(host) = &s.resolved
+            {
+                if let Err(reason) = self.queue.enqueue(&self.panels, source, host) {
+                    self.status = reason.into();
+                } else {
+                    self.status.clear();
+                }
+                ui.request_repaint();
+            }
+            return;
+        }
+        if self.copying {
             return;
         }
         let target = 1 - source;
@@ -438,6 +573,7 @@ fn pane(
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        self.queue.shutdown(&self.runtime);
         if let Some(server) = &mut self.server {
             server.shutdown(&self.runtime);
         }
@@ -446,6 +582,10 @@ impl Drop for Browser {
 
 impl App for Browser {
     fn close_requested(&mut self, _: Window) -> bool {
+        if self.queue.busy() {
+            self.exit = Exit::Confirm;
+            return false;
+        }
         if self.copying {
             self.status = "正在复制，请等待完成后关闭".into();
         }
@@ -454,6 +594,7 @@ impl App for Browser {
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.drain(ui);
+        self.update_jobs(ui);
         if let Some(server) = &mut self.server {
             let was_online = server.phase == Phase::Online;
             server.poll(&mut self.panels[1]);
@@ -488,7 +629,14 @@ impl App for Browser {
         let mut hovered = None;
         let mut actions = [Action::default(), Action::default()];
         let enabled = [0, 1].map(|i| {
-            !browsing && !self.copying && self.panels[i].check(&self.panels[1 - i]).is_ok()
+            connected
+                && !self.copying
+                && self.exit == Exit::Open
+                && self
+                    .server
+                    .as_ref()
+                    .is_none_or(|s| !s.drain && !s.disconnect_requested)
+                && self.panels[i].check(&self.panels[1 - i]).is_ok()
         });
         let left_width = self.split.clamp(285., (available - 285.).max(285.));
         let [left, right] = &mut self.panels;
@@ -502,13 +650,9 @@ impl App for Browser {
                 ui.heading("q-scp");
                 ui.text(self.notice).muted();
                 ui.spacer();
-                ui.text(if browsing {
-                    "Ctrl+L  路径      Tab  切换      Ctrl+R  刷新"
-                } else {
-                    "Ctrl+L  路径      Tab  切换      F5  复制"
-                })
-                .muted()
-                .text_sm();
+                ui.text("Ctrl+L  路径      Tab  切换      F5  复制")
+                    .muted()
+                    .text_sm();
             });
             ui.resizable(&mut self.split)
                 .min(285)
@@ -574,7 +718,19 @@ impl App for Browser {
                 (&*right, &*left)
             };
             let hint = if let Some(server) = &self.server {
-                server.status(right)
+                if connected
+                    && let Some(host) = &server.resolved
+                    && let Ok(path) = source.hint(dest)
+                {
+                    let direction = if side == 0 {
+                        "上传 → 服务器"
+                    } else {
+                        "下载 → 本机"
+                    };
+                    format!("{direction} · {} · {path}", host.address)
+                } else {
+                    server.status(right)
+                }
             } else {
                 match source.hint(dest) {
                     Ok(path) => format!("{}  ·  {path}", direction(side)),
@@ -589,16 +745,20 @@ impl App for Browser {
                 .children(|ui| {
                     ui.text(&hint).w_fill().truncate().tooltip(&hint);
                 });
-            let detail = if browsing {
-                "只读模式 · 远端文件传输尚未启用"
+            if !self.queue.jobs.is_empty() {
+                tasks::draw(ui, &mut self.queue);
             } else {
-                &self.status
-            };
-            ui.text(detail)
-                .w_fill()
-                .truncate()
-                .tooltip(detail)
-                .text_sm();
+                let detail = if browsing && self.status.is_empty() {
+                    "复制目录包含隐藏项 · 如两端共享存储，请先确认源与目标不重叠"
+                } else {
+                    &self.status
+                };
+                ui.text(detail)
+                    .w_fill()
+                    .truncate()
+                    .tooltip(detail)
+                    .text_sm();
+            }
         });
         for (side, action) in actions.into_iter().enumerate() {
             if action.focused {
@@ -608,7 +768,15 @@ impl App for Browser {
                 self.load(ui, side, req);
             }
             if action.copy {
-                pressed = Some(side);
+                // CPUI provides key presses but no physical key-up event.
+                let now = std::time::Instant::now();
+                let repeated = self
+                    .last_f5
+                    .is_some_and(|(old, t)| old == side && now.duration_since(t).as_millis() < 750);
+                self.last_f5 = Some((side, now));
+                if !repeated {
+                    pressed = Some(side);
+                }
             }
         }
         if let Some(side) = pressed {

@@ -2,6 +2,7 @@ mod directory;
 mod local;
 mod panel;
 mod remote;
+mod transfer;
 mod ui;
 
 use local::Root;
@@ -25,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
-        .max_blocking_threads(4)
+        .max_blocking_threads(8)
         .build()?;
     let handle = runtime.handle().clone();
     let scratch;

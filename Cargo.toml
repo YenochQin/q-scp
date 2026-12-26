@@ -5,6 +5,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+getrandom = "0.4"
 cpui = "0.4.3"
 rustix = { version = "1", features = ["fs"] }
 tempfile = "3"
@@ -14,3 +17,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "io-ut
 
 [profile.dev]
 debug = 0
+
+[dev-dependencies]
+sha2 = "0.10"

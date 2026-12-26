@@ -29,7 +29,9 @@ pub(super) struct Server {
     pub target: Target,
     pub phase: Phase,
     pub session: Option<Session>,
-    resolved: Option<Identity>,
+    pub resolved: Option<Identity>,
+    pub disconnect_requested: bool,
+    pub drain: bool,
     generation: u64,
     history: HashMap<Identity, Navigation>,
     retiring: Vec<JoinHandle<()>>,
@@ -93,6 +95,8 @@ impl Server {
         p.loading = false;
         p.revert();
         self.phase = Phase::Offline(reason);
+        self.disconnect_requested = false;
+        self.drain = false;
     }
 
     pub fn poll(&mut self, p: &mut Panel) {
@@ -234,7 +238,9 @@ impl Server {
                 }
             }
         });
-        if stop {
+        if stop && self.phase == Phase::Online {
+            self.disconnect_requested = true;
+        } else if stop {
             self.disconnect(p, None);
         }
         if start {

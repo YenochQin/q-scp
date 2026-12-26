@@ -122,3 +122,33 @@ fn same_name_source_changes_and_nested_roots_are_rejected() {
     );
     assert_eq!(fs::read(remote.join("input.toml")).unwrap(), b"old");
 }
+
+pub(crate) fn inject_sftp_fault(d: &Path, fault: &str) -> String {
+    let config = d.join("server.conf");
+    let normal = fs::read_to_string(&config).unwrap();
+    fs::write(d.join("fault"), fault).unwrap();
+    fs::write(
+        d.join("fault.py"),
+        include_str!("../tests/support/sftp_fault.py"),
+    )
+    .unwrap();
+    let subsystem = format!(
+        "Subsystem sftp /usr/bin/python3 -I {}/fault.py {}",
+        d.display(),
+        d.display()
+    );
+    let modified = normal
+        .lines()
+        .filter(|line| !line.starts_with("ForceCommand"))
+        .map(|line| {
+            if line.starts_with("Subsystem sftp") {
+                subsystem.as_str()
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&config, modified).unwrap();
+    normal
+}

@@ -1,0 +1,400 @@
+//! Queue state is owned by CPUI. Workers receive immutable endpoint and path snapshots.
+mod engine;
+mod io;
+use crate::{
+    directory::{Entry, Identity as LocalId},
+    panel::{Endpoint, Panel},
+    remote::Identity,
+};
+use cpui::Waker;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::SystemTime,
+};
+use tokio::{runtime::Handle, task::JoinHandle};
+
+#[derive(Clone)]
+pub struct Plan {
+    pub host: Identity,
+    pub home: PathBuf,
+    pub local_id: LocalId,
+    pub upload: bool,
+    pub src: PathBuf,
+    pub dst: PathBuf,
+    pub entry: Entry,
+}
+
+impl Plan {
+    pub fn target_side(&self) -> usize {
+        usize::from(self.upload)
+    }
+    fn overlaps(&self, other: &Self) -> bool {
+        // Downloads from distinct hosts still share one local namespace.
+        self.upload == other.upload
+            && (!self.upload || self.host.address == other.host.address)
+            && (self.dst.starts_with(&other.dst) || other.dst.starts_with(&self.dst))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Item {
+    src: PathBuf,
+    dst: PathBuf,
+}
+impl From<&Plan> for Item {
+    fn from(plan: &Plan) -> Self {
+        Self {
+            src: plan.src.clone(),
+            dst: plan.dst.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Collision {
+    File,
+    Directory,
+    Other,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Decision {
+    Skip,
+    KeepBoth,
+    Replace,
+    Merge,
+}
+impl Collision {
+    fn accepts(self, d: Decision) -> bool {
+        match d {
+            Decision::Skip | Decision::KeepBoth => true,
+            Decision::Replace => self == Self::File,
+            Decision::Merge => self == Self::Directory,
+        }
+    }
+}
+#[derive(Clone)]
+pub struct Conflict {
+    pub kind: Collision,
+    pub src: PathBuf,
+    pub dst: PathBuf,
+    pub from: Entry,
+    pub to: Entry,
+}
+type Rules = Arc<Mutex<HashMap<Collision, Decision>>>;
+
+#[derive(Clone, Default)]
+pub struct Progress {
+    pub stage: &'static str,
+    pub discovered: usize,
+    pub completed: usize,
+    pub bytes: u64,
+    pub speed: f64,
+    pub total: Option<u64>,
+    pub conflict: Option<Arc<Conflict>>,
+    pub destination: PathBuf,
+}
+
+#[derive(Default)]
+struct Control {
+    cancelled: AtomicBool,
+    progress: Mutex<Progress>,
+    answer: Mutex<Option<(Arc<Conflict>, Decision)>>,
+}
+
+#[derive(Default)]
+pub struct Report {
+    pub completed: usize,
+    pub bytes: u64,
+    pub skipped: usize,
+    pub notes: Vec<String>,
+    pub cancelled: bool,
+    failures: Vec<Item>,
+    review: Option<(Item, Option<PathBuf>)>,
+    reviewed: bool,
+    rescan: bool,
+    pub destination: PathBuf,
+}
+
+impl Report {
+    pub fn needs_review(&self) -> bool {
+        self.review.is_some()
+    }
+    pub fn retryable(&self) -> bool {
+        !self.needs_review() && (self.cancelled || self.rescan || !self.failures.is_empty())
+    }
+    pub fn failed_count(&self) -> usize {
+        self.failures.len()
+    }
+    pub fn label(&self) -> &'static str {
+        if self.needs_review() {
+            "待核对"
+        } else if self.reviewed {
+            "核对后待决定"
+        } else if self.cancelled {
+            "已取消"
+        } else if self.rescan || !self.failures.is_empty() {
+            if self.completed > 0 {
+                "部分完成"
+            } else {
+                "失败"
+            }
+        } else if self.skipped > 0 {
+            "有跳过"
+        } else if !self.notes.is_empty() {
+            "完成 · 有提示"
+        } else {
+            "成功"
+        }
+    }
+}
+
+struct Running {
+    control: Arc<Control>,
+    rx: mpsc::Receiver<Report>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // A detached worker must never wait forever on a UI conflict.
+        if !self.task.is_finished() {
+            self.control.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+pub struct Job {
+    pub plan: Plan,
+    pub batch: u64,
+    pub attempts: usize,
+    pub started: Option<SystemTime>,
+    pub result: Option<Report>,
+    pub expanded: bool,
+    pub apply_all: bool,
+    prior: Option<Report>,
+    rules: Rules,
+    control: Arc<Control>,
+    worker: Option<Running>,
+}
+
+impl Job {
+    fn new(plan: Plan, batch: u64, rules: Rules) -> Self {
+        Self {
+            plan,
+            batch,
+            rules,
+            attempts: 0,
+            started: None,
+            result: None,
+            prior: None,
+            expanded: false,
+            apply_all: false,
+            worker: None,
+            control: Arc::default(),
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.result.is_none()
+    }
+    pub fn progress(&self) -> Progress {
+        self.control.progress.lock().unwrap().clone()
+    }
+    pub fn cancelling(&self) -> bool {
+        self.control.cancelled.load(Ordering::Relaxed)
+    }
+    pub fn cancel(&mut self) {
+        if !self.active() {
+            return;
+        }
+        self.control.cancelled.store(true, Ordering::Relaxed);
+        if self.worker.is_none() {
+            let mut report = self.prior.take().unwrap_or_default();
+            report.cancelled = true;
+            self.result = Some(report);
+        }
+    }
+    #[cfg(test)]
+    pub fn answer(&mut self, d: Decision) {
+        if let Some(c) = self.progress().conflict {
+            self.respond(&c, d);
+        }
+    }
+    pub fn respond(&mut self, shown: &Arc<Conflict>, d: Decision) {
+        if let Some(c) = self.progress().conflict
+            && Arc::ptr_eq(&c, shown)
+            && c.kind.accepts(d)
+        {
+            if self.apply_all {
+                self.rules.lock().unwrap().insert(c.kind, d);
+            }
+            *self.control.answer.lock().unwrap() = Some((c, d));
+            self.apply_all = false;
+        }
+    }
+    pub fn retry(&mut self) {
+        if self
+            .result
+            .as_ref()
+            .is_some_and(|r| r.retryable() || r.needs_review())
+        {
+            self.prior = self.result.take();
+            self.started = None;
+            self.control = Arc::default();
+            // A retry never silently reuses an overwrite decision.
+            self.rules = Arc::default();
+            self.apply_all = false;
+        }
+    }
+    fn launch(&mut self, runtime: &Handle, wake: Waker) {
+        let (tx, rx) = mpsc::channel();
+        let plan = self.plan.clone();
+        let control = self.control.clone();
+        let prior = self.prior.take();
+        let rules = self.rules.clone();
+        self.started = Some(SystemTime::now());
+        self.attempts += 1;
+        let task = runtime.spawn_blocking(move || {
+            let report = engine::execute(plan, control, rules, prior, &wake);
+            let _ = tx.send(report);
+            wake.wake();
+        });
+        self.worker = Some(Running {
+            rx,
+            task,
+            control: self.control.clone(),
+        });
+    }
+
+    fn poll(&mut self) -> bool {
+        let Some(w) = &self.worker else { return false };
+        let result = match w.rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => Report {
+                notes: vec!["工作线程异常结束，请人工检查目标".into()],
+                review: Some((Item::from(&self.plan), None)),
+                ..Default::default()
+            },
+        };
+        self.worker = None;
+        self.expanded |= result.needs_review() || result.reviewed;
+        self.result = Some(result);
+        true
+    }
+}
+
+#[derive(Default)]
+pub struct Queue {
+    pub jobs: Vec<Job>,
+    batch: u64,
+    pub collapsed: bool,
+}
+
+impl Queue {
+    pub fn enqueue(
+        &mut self,
+        panels: &[Panel; 2],
+        source: usize,
+        host: &Identity,
+    ) -> Result<(), &'static str> {
+        let src = &panels[source];
+        let dst = &panels[1 - source];
+        src.check(dst)?;
+        if !matches!(panels[0].endpoint, Endpoint::Desktop)
+            || !matches!(panels[1].endpoint, Endpoint::Remote(_))
+        {
+            return Err("需要有效的 SFTP 连接");
+        }
+        let local_id = panels[0]
+            .listing
+            .as_ref()
+            .and_then(|l| l.local_id.clone())
+            .ok_or("请刷新本机目录")?;
+        self.batch += 1;
+        self.collapsed = false;
+        let rules = Rules::default();
+        for &i in &src.selected {
+            let entry = src.listing.as_ref().unwrap().entries[i].clone();
+            let plan = Plan {
+                host: host.clone(),
+                home: panels[1].home.clone(),
+                local_id: local_id.clone(),
+                upload: source == 0,
+                src: src.path().join(&entry.name),
+                dst: dst.path().join(&entry.name),
+                entry,
+            };
+            self.jobs.push(Job::new(plan, self.batch, rules.clone()));
+        }
+        Ok(())
+    }
+
+    pub fn busy(&self) -> bool {
+        self.jobs.iter().any(Job::active)
+    }
+    pub fn cancel_all(&mut self) {
+        for job in &mut self.jobs {
+            job.cancel();
+        }
+    }
+    pub fn shutdown(&mut self, runtime: &Handle) {
+        self.cancel_all();
+        for job in &mut self.jobs {
+            if let Some(mut run) = job.worker.take() {
+                let _ = runtime.block_on(&mut run.task);
+            }
+        }
+    }
+
+    // At most four active workers, two for one resolved server. Overlapping paths
+    // are ordered even when the older worker is blocked on a conflict or retry.
+    pub fn pump(&mut self, runtime: &Handle, wake: Waker) -> Vec<usize> {
+        let mut finished = Vec::new();
+        let mut running = Vec::new();
+        for (i, j) in self.jobs.iter_mut().enumerate() {
+            if j.poll() {
+                finished.push(i);
+            }
+            if j.worker.is_some() {
+                running.push(i);
+            }
+        }
+        for i in 0..self.jobs.len() {
+            if running.len() >= 4 {
+                break;
+            }
+            let j = &self.jobs[i];
+            if !j.active() || j.worker.is_some() {
+                continue;
+            }
+            if running
+                .iter()
+                .filter(|&&k| self.jobs[k].plan.host.address == j.plan.host.address)
+                .count()
+                >= 2
+            {
+                continue;
+            }
+            if self.jobs.iter().enumerate().any(|(k, other)| {
+                k != i
+                    && other.active()
+                    && (k < i || other.worker.is_some())
+                    && j.plan.overlaps(&other.plan)
+            }) {
+                continue;
+            }
+            self.jobs[i].launch(runtime, wake.clone());
+            running.push(i);
+        }
+        finished
+    }
+}
+
+#[cfg(test)]
+mod tests;

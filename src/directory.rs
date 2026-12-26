@@ -31,8 +31,9 @@ pub struct Entry {
     pub name: OsString,
     pub kind: Kind,
     pub size: Option<u64>,
-    modified: Option<(i64, i64)>,
-    id: Option<Identity>,
+    pub modified: Option<(i64, i64)>,
+    pub mode: Option<u16>,
+    pub(crate) id: Option<Identity>,
 }
 
 impl Entry {
@@ -42,8 +43,29 @@ impl Entry {
             kind,
             size,
             modified: modified.map(|t| (t.into(), 0)),
+            mode: None,
             id: None,
         }
+    }
+
+    pub fn from_sftp(name: &OsStr, attr: openssh_sftp_client::metadata::MetaData) -> Self {
+        let kind = match attr.file_type() {
+            Some(t) if t.is_dir() => Kind::Directory,
+            Some(t) if t.is_file() => Kind::File,
+            Some(t) if t.is_symlink() => Kind::Link,
+            Some(_) => Kind::Unsupported,
+            None => Kind::Unknown,
+        };
+        let mut e = Self::remote(
+            name.to_owned(),
+            kind,
+            attr.len(),
+            attr.modified().map(|t| t.into_raw()),
+        );
+        e.mode = attr
+            .permissions()
+            .map(|m| (m.as_raw().bits() & 0o777) as u16);
+        e
     }
 
     pub fn new(name: OsString, m: &Metadata) -> Self {
@@ -51,6 +73,8 @@ impl Entry {
             Kind::Directory
         } else if m.is_file() {
             Kind::File
+        } else if m.is_symlink() {
+            Kind::Link
         } else {
             Kind::Unsupported
         };
@@ -59,6 +83,7 @@ impl Entry {
             kind,
             size: Some(m.len()),
             modified: Some((m.mtime(), m.mtime_nsec())),
+            mode: Some((m.mode() & 0o777) as u16),
             id: Some(m.into()),
         }
     }
@@ -70,6 +95,7 @@ pub struct Listing {
     pub location: Option<Location>,
     pub entries: Vec<Entry>,
     pub partial: bool,
+    pub local_id: Option<Identity>,
 }
 
 pub fn display(name: &OsStr) -> String {
@@ -117,6 +143,7 @@ impl Listing {
             path,
             entries,
             partial: false,
+            local_id: None,
             location,
         }
     }

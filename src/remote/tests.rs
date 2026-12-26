@@ -1,4 +1,5 @@
 use super::*;
+use crate::directory::Kind;
 use crate::{
     panel::{Endpoint, Move, Panel},
     support::fixture,
