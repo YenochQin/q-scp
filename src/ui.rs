@@ -1,6 +1,7 @@
 use crate::directory::{Kind, Listing, display};
 use crate::local::Root;
 mod drag;
+mod hosts;
 mod places;
 mod server;
 mod tasks;
@@ -62,6 +63,12 @@ impl Browser {
         Self::init(roots.map(Panel::new), notice, runtime, None)
     }
 
+    pub fn with_profiles(mut self, dir: Option<PathBuf>) -> Self {
+        if let Some(server) = &mut self.server {
+            server.hosts.load(dir);
+        }
+        self
+    }
     pub fn desktop(home: PathBuf, runtime: Handle) -> Self {
         let panels = [
             Panel::at(Endpoint::Desktop, home),

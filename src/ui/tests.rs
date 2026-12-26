@@ -928,3 +928,156 @@ fn backend_picker_pins_job_and_exposes_manual_fallback() {
         );
     }
 }
+
+fn hosts_fixture() -> Fixture {
+    let mut f = Fixture::new();
+    let root = f.dir.path();
+    f.app = Browser::desktop(root.join("本机"), f._runtime.handle().clone())
+        .with_profiles(Some(root.join("config")));
+    f.ctx = Context::new(Theme::dark().with_accent(cpui::Color::hex(0x62d4cb)));
+    f.settle();
+    f
+}
+
+fn test_profile(tmp: &tempfile::TempDir, alias: &str, path: &str) -> crate::profiles::Profile {
+    let conf = tmp.path().join("client.conf");
+    let cfg = std::fs::read_to_string(&conf).unwrap().replace(
+        "Host fixture",
+        &format!("Host {alias}\n    HostName fixture"),
+    );
+    std::fs::write(&conf, cfg).unwrap();
+    std::fs::create_dir_all(tmp.path().join("data/global")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("data/alternate")).unwrap();
+    crate::profiles::Profile {
+        target: crate::remote::Target {
+            host: alias.into(),
+            port: String::new(),
+            config: Some(conf),
+        },
+        group: "计算服务器".into(),
+        start: path.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+#[ignore = "requires OpenSSH and non-root account"]
+fn two_live_tabs_keep_independent_directories_and_transfers() {
+    let mut f = hosts_fixture();
+    let a = crate::support::fixture(true, true).unwrap();
+    let b = crate::support::fixture(true, true).unwrap();
+    let global = a.path().join("data/global");
+    let alternate = b.path().join("data/alternate");
+    std::fs::create_dir_all(global.join("child")).unwrap();
+    std::fs::write(global.join("child/input.toml"), b"old").unwrap();
+    let server = f.app.server.as_mut().unwrap();
+    server.hosts.prefs.servers = vec![
+        test_profile(&a, "ws2", "~/global"),
+        test_profile(&b, "ws3", "~/alternate"),
+    ];
+    f.settle();
+    f.click(700., 216.);
+    f.wait_for(|b| b.panels[1].ready());
+    assert_eq!(f.app.panels[1].path(), global);
+    let Endpoint::Remote(id1) = f.app.panels[1].endpoint else {
+        panic!()
+    };
+    f.edit_path("child");
+    f.key(Key::Enter);
+    f.key(Key::SelectAll);
+    assert_eq!(f.app.panels[1].selected.len(), 1);
+    f.click(84., 243.);
+    f.key(Key::F5);
+    f.wait_for(|b| {
+        b.queue
+            .jobs
+            .first()
+            .is_some_and(|j| j.progress().conflict.is_some())
+    });
+    f.click(635., 64.);
+    assert!(matches!(f.app.panels[1].endpoint, Endpoint::Disconnected));
+    f.click(921., 240.);
+    f.wait_for(|b| b.panels[1].ready());
+    assert_eq!(f.app.panels[1].path(), alternate);
+    let Endpoint::Remote(id2) = f.app.panels[1].endpoint else {
+        panic!()
+    };
+    assert_ne!(id1, id2);
+    f.app.queue.jobs[0].answer(crate::transfer::Decision::Replace);
+    f.wait_for(|b| !b.queue.busy());
+    assert_eq!(
+        std::fs::read(global.join("child/input.toml")).unwrap(),
+        b"n = 42\n"
+    );
+    assert!(!alternate.join("input.toml").exists());
+    f.click(699., 65.);
+    f.wait_for(|b| b.panels[1].path() == global.join("child") && b.panels[1].ready());
+    assert!(matches!(f.app.panels[1].endpoint,Endpoint::Remote(id) if id==id1));
+    assert_eq!(f.app.panels[1].selected.len(), 1);
+    f.click(635., 64.);
+    f.click(925., 245.);
+    f.wait_for(|b| matches!(b.panels[1].endpoint,Endpoint::Remote(id) if id==id2));
+    assert_eq!(f.app.panels[1].path(), alternate);
+    f.click(1054., 67.);
+    assert!(f.app.server.as_ref().unwrap().current.session.is_none());
+    f.click(699., 65.);
+    assert!(matches!(f.app.panels[1].endpoint,Endpoint::Remote(id) if id==id1));
+    f.ctx.input.push_shortcut(Shortcut::command('r'));
+    f.settle();
+    assert!(f.app.panels[1].ready());
+}
+
+#[test]
+fn server_card_can_be_created_edited_and_removed_without_connecting() {
+    let mut f = hosts_fixture();
+    f.click(639., 136.);
+    for (y, text) in [(158., "计算节点"), (218., "worker"), (337., "/data")] {
+        f.click(690., y);
+        f.ctx.input.text.push_str(text);
+        f.frame();
+    }
+    f.click(628., 566.);
+    f.wait_for(|b| b.server.as_ref().unwrap().hosts.prefs.servers.len() == 1);
+    let profile = &f.app.server.as_ref().unwrap().hosts.prefs.servers[0];
+    assert_eq!(profile.name, "计算节点");
+    assert_eq!(profile.target.host, "worker");
+    assert_eq!(profile.start, "/data");
+    f.click(808., 237.);
+    assert!(!f.app.server.as_ref().unwrap().hosts.list_visible());
+    f.click(680., 338.);
+    f.key(Key::SelectAll);
+    f.ctx.input.text.push_str("~/jobs");
+    f.frame();
+    f.click(627., 568.);
+    f.wait_for(|b| b.server.as_ref().unwrap().hosts.list_visible());
+    assert_eq!(
+        f.app.server.as_ref().unwrap().hosts.prefs.servers[0].start,
+        "~/jobs"
+    );
+    f.click(808., 237.);
+    f.click(1060., 566.);
+    f.click(1060., 566.);
+    f.wait_for(|b| b.server.as_ref().unwrap().hosts.prefs.servers.is_empty());
+    assert!(f.app.server.as_ref().unwrap().current.session.is_none());
+}
+
+#[test]
+#[ignore = "requires OpenSSH and non-root account"]
+fn unavailable_server_default_requires_explicit_return_to_login_directory() {
+    let mut f = hosts_fixture();
+    let temp = crate::support::fixture(true, true).unwrap();
+    let server = f.app.server.as_mut().unwrap();
+    server
+        .hosts
+        .prefs
+        .servers
+        .push(test_profile(&temp, "ws2", "~/nonexistent"));
+    f.settle();
+    f.click(700., 220.);
+    f.wait_for(|b| b.panels[1].error.is_some());
+    assert!(!f.app.panels[1].ready());
+    assert!(f.app.panels[1].listing.is_none());
+    f.click(625., 129.);
+    f.wait_for(|b| b.panels[1].ready());
+    assert_eq!(f.app.panels[1].path(), temp.path().join("data"));
+}

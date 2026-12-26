@@ -3,6 +3,7 @@ mod dependencies;
 mod directory;
 mod local;
 mod panel;
+mod profiles;
 mod remote;
 mod state;
 mod transfer;
@@ -74,7 +75,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let scratch;
     let app = match args.as_slice() {
         [] => ui::Browser::desktop(env::home_dir().unwrap_or_else(|| "/".into()), handle)
-            .with_state(state::Store::open()),
+            .with_state(state::Store::open())
+            .with_profiles(profiles::config_dir()),
         [flag] if flag == "--demo" => {
             scratch = tempfile::Builder::new()
                 .permissions(fs::Permissions::from_mode(0o700))

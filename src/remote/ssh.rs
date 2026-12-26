@@ -9,6 +9,7 @@ use tokio::{
 #[derive(serde::Serialize, serde::Deserialize, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Target {
     pub host: String,
+    #[serde(default)]
     pub port: String,
     #[cfg(test)]
     #[serde(skip)]

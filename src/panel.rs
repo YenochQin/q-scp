@@ -98,6 +98,24 @@ impl Panel {
         }
     }
 
+    pub fn start_path(
+        &mut self,
+        nav: Option<&crate::state::Navigation>,
+        configured: &str,
+    ) -> PathBuf {
+        let previous = nav
+            .map(|v| v.restore(self))
+            .unwrap_or_else(|| self.home.clone());
+        let Some(path) = crate::profiles::initial_path(&self.home, configured) else {
+            return previous;
+        };
+        if path != previous {
+            self.scroll = (0, 0.);
+            self.restore_scroll = true;
+        }
+        path
+    }
+
     pub fn path(&self) -> &Path {
         self.listing.as_ref().map_or(&self.home, |l| &l.path)
     }

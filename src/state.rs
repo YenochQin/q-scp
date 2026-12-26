@@ -226,17 +226,7 @@ impl Store {
         Self::at(state.join("q-scp"))
     }
     pub fn at(dir: PathBuf) -> io::Result<Loaded> {
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(&dir)?;
-        let meta = fs::symlink_metadata(&dir)?;
-        if !meta.is_dir()
-            || meta.uid() != fs::metadata("/proc/self")?.uid()
-            || meta.permissions().mode() & 0o077 != 0
-        {
-            return Err(Error::other("状态目录需为当前用户私有目录（0700）"));
-        }
+        private_dir(&dir)?;
         let lock = File::options()
             .read(true)
             .write(true)
@@ -325,7 +315,21 @@ impl Store {
     }
 }
 
-fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
+pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.is_dir()
+        || meta.uid() != fs::metadata("/proc/self")?.uid()
+        || meta.permissions().mode() & 0o077 != 0
+    {
+        return Err(Error::other("目录需为当前用户私有目录（0700）"));
+    }
+    Ok(())
+}
+pub(crate) fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
     let file = File::options()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
@@ -335,7 +339,7 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
     }
     Ok(serde_json::from_reader(std::io::BufReader::new(file))?)
 }
-fn save(dir: &Path, name: &str, data: &impl Serialize) -> io::Result<()> {
+pub(crate) fn save(dir: &Path, name: &str, data: &impl Serialize) -> io::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     std::io::Write::write_all(&mut file, &serde_json::to_vec(data)?)?;
     file.as_file().sync_all()?;

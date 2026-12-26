@@ -1,0 +1,414 @@
+//! The server home and per-user preferences.
+use super::server::{Phase, Tab};
+use crate::{
+    profiles::{self, Preferences, Profile},
+    remote::Target,
+};
+use cpui::{IconName, Ui, Waker};
+use std::{
+    io::{self, Error},
+    path::PathBuf,
+    sync::mpsc,
+};
+use tokio::runtime::Handle;
+
+#[derive(Default)]
+enum Page {
+    #[default]
+    List,
+    Edit {
+        index: Option<usize>,
+        draft: Profile,
+        remove: bool,
+    },
+}
+
+enum Update {
+    Saved(Preferences),
+}
+#[derive(Default)]
+pub(super) struct Hosts {
+    pub prefs: Preferences,
+    dir: Option<PathBuf>,
+    pending: Option<mpsc::Receiver<io::Result<Update>>>,
+    page: Page,
+    filter: String,
+    message: String,
+    error: String,
+}
+
+impl Hosts {
+    pub fn load(&mut self, dir: Option<PathBuf>) {
+        let Some(dir) = dir else {
+            self.error = "未找到用户配置目录".into();
+            return;
+        };
+        match profiles::load(&dir) {
+            Ok(prefs) => {
+                self.dir = Some(dir);
+                self.prefs = prefs;
+            }
+            Err(err) => {
+                self.error = err.to_string();
+            }
+        }
+    }
+    pub fn list_visible(&self) -> bool {
+        matches!(self.page, Page::List)
+    }
+    pub fn home(&mut self) {
+        self.page = Page::List;
+        self.message.clear();
+        if self.dir.is_some() {
+            self.error.clear();
+        }
+    }
+    fn background(
+        &mut self,
+        runtime: &Handle,
+        wake: Waker,
+        work: impl FnOnce() -> io::Result<Update> + Send + 'static,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.error.clear();
+        runtime.spawn_blocking(move || {
+            let _ = tx.send(work());
+            wake.wake();
+        });
+    }
+    fn save(&mut self, runtime: &Handle, wake: Waker, next: Preferences) {
+        if let Err(e) = next.validate() {
+            self.error = e.to_string();
+            return;
+        }
+        let Some(dir) = self.dir.clone() else {
+            self.error = "无法写入用户配置，请检查 servers.json".into();
+            return;
+        };
+        let previous = self.prefs.clone();
+        self.background(runtime, wake, move || {
+            profiles::save(&dir, &previous, &next)?;
+            Ok(Update::Saved(next))
+        });
+    }
+
+    pub fn poll(&mut self) {
+        let Some(rx) = &self.pending else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(value) => value,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err(Error::other("配置操作未完成，请重试")),
+        };
+        self.pending = None;
+        match result {
+            Ok(Update::Saved(next)) => {
+                self.prefs = next;
+                self.filter.clear();
+                self.home();
+                self.message = "已保存".into();
+            }
+            Err(e) => self.error = e.to_string(),
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui<'_>,
+        runtime: &Handle,
+        width: f32,
+        quick: &Target,
+        others: &[Tab],
+        last: &Option<Target>,
+    ) -> Option<Target> {
+        if self.pending.is_some() {
+            ui.text("正在处理配置…").muted();
+            return None;
+        }
+        if !self.error.is_empty() {
+            let ink = ui.theme().danger;
+            ui.text(&self.error)
+                .w_fill()
+                .text_sm()
+                .text_color(ink)
+                .tooltip(&self.error);
+        } else if !self.message.is_empty() {
+            ui.text(&self.message).w_fill().text_sm().muted();
+        }
+        let mut connect = None;
+        let mut go = None;
+        let mut save = None;
+        match &mut self.page {
+            Page::List => {
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    if ui
+                        .button("新增")
+                        .icon(IconName::Plus)
+                        .small()
+                        .outline()
+                        .tooltip("新建服务器配置")
+                        .clicked()
+                    {
+                        let mut draft = Profile::default();
+                        if self.prefs.find(quick).is_none() {
+                            draft.target = quick.clone();
+                        }
+                        go = Some(Page::Edit {
+                            index: None,
+                            draft,
+                            remove: false,
+                        });
+                    }
+                    if width > 400. {
+                        ui.text_input(&mut self.filter)
+                            .small()
+                            .icon(IconName::Search)
+                            .w_fill()
+                            .placeholder("搜索服务器或分组")
+                            .clearable();
+                    }
+                });
+                if width <= 400. && !self.prefs.servers.is_empty() {
+                    ui.text_input(&mut self.filter)
+                        .small()
+                        .icon(IconName::Search)
+                        .w_fill()
+                        .placeholder("搜索服务器或分组")
+                        .clearable();
+                }
+                if let Some(target) = last {
+                    ui.row().gap(7).items_center().children(|ui| {
+                        ui.text("最近").text_sm().muted();
+                        if ui
+                            .button(&target.host)
+                            .small()
+                            .icon(IconName::FolderOpen)
+                            .outline()
+                            .clicked()
+                        {
+                            connect = Some(target.clone());
+                        }
+                    });
+                }
+                ui.separator();
+                if self.prefs.servers.is_empty() {
+                    ui.column()
+                        .fill()
+                        .gap(10)
+                        .p(12)
+                        .items_center()
+                        .justify_center()
+                        .children(|ui| {
+                            let ink = ui.theme().accent;
+                            ui.icon(IconName::Server).size(30).text_color(ink);
+                            ui.heading("保存常用服务器");
+                            ui.text("可直接连接，或点「新增」保存常用服务器。")
+                                .text_sm()
+                                .muted();
+                        });
+                } else {
+                    let query = self.filter.trim().to_lowercase();
+                    let mut filtered: Vec<_> = self
+                        .prefs
+                        .servers
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| {
+                            [p.title(), &p.target.host, &p.group]
+                                .iter()
+                                .any(|v| v.to_lowercase().contains(&query))
+                        })
+                        .collect();
+                    filtered.sort_by_key(|(_, p)| (&p.group, p.title()));
+                    ui.text(format_args!("服务器  ·  {}", filtered.len()))
+                        .text_sm()
+                        .muted();
+                    let columns = if width < 400. { 1 } else { 2 };
+                    let card_width = (width - 22.) / columns as f32;
+                    ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
+                        for row in filtered.chunks(columns) {
+                            ui.row().w_fill().gap(8).children(|ui| {
+                                for &(i, profile) in row {
+                                    let status = others
+                                        .iter()
+                                        .find(|t| t.connection.target == profile.target)
+                                        .map(|t| &t.connection.phase);
+                                    ui.key(i, |ui| {
+                                        let (open, edit) =
+                                            card(ui, profile, status, card_width, &self.prefs);
+                                        if open {
+                                            connect = Some(profile.target.clone());
+                                        }
+                                        if edit {
+                                            go = Some(Page::Edit {
+                                                index: Some(i),
+                                                draft: profile.clone(),
+                                                remove: false,
+                                            });
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+            Page::Edit {
+                index,
+                draft,
+                remove,
+            } => {
+                ui.heading(if index.is_some() {
+                    "编辑服务器"
+                } else {
+                    "新增服务器"
+                });
+                ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
+                    field(ui, "显示名称", &mut draft.name, "留空使用 SSH 地址");
+                    field(
+                        ui,
+                        "SSH 别名或 用户@主机",
+                        &mut draft.target.host,
+                        "服务器地址",
+                    );
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.column()
+                            .w(110)
+                            .gap(4)
+                            .children(|ui| field(ui, "端口", &mut draft.target.port, "SSH 配置"));
+                        ui.column()
+                            .w_fill()
+                            .gap(4)
+                            .children(|ui| field(ui, "分组", &mut draft.group, "可选"));
+                    });
+                    field(ui, "连接后打开", &mut draft.start, "例如 /data");
+                    ui.text("~ 表示登录目录。保存不会中断现有连接。")
+                        .text_sm()
+                        .muted();
+                });
+                ui.row().w_fill().gap(6).children(|ui| {
+                    if ui.button("保存").primary().clicked() {
+                        let mut next = self.prefs.clone();
+                        if let Some(i) = index {
+                            next.servers[*i] = draft.clone();
+                        } else {
+                            next.servers.push(draft.clone());
+                        }
+                        save = Some(next);
+                    }
+                    if ui.button("返回").outline().clicked() {
+                        go = Some(Page::List);
+                    }
+                    ui.spacer();
+                    if let Some(i) = index
+                        && ui
+                            .button(if *remove { "确认移除" } else { "移除" })
+                            .danger()
+                            .small()
+                            .tooltip("仅移除 q-scp 配置")
+                            .clicked()
+                    {
+                        if *remove {
+                            let mut next = self.prefs.clone();
+                            next.servers.remove(*i);
+                            save = Some(next);
+                        } else {
+                            *remove = true;
+                        }
+                    }
+                });
+            }
+        }
+        if let Some(page) = go {
+            self.home();
+            self.page = page;
+        }
+        if let Some(next) = save {
+            self.save(runtime, ui.waker(), next);
+        }
+        connect
+    }
+}
+
+fn field(ui: &mut Ui<'_>, label: &str, value: &mut String, placeholder: &str) {
+    ui.text(label).text_sm().muted();
+    ui.text_input(value).w_fill().placeholder(placeholder);
+}
+
+fn card(
+    ui: &mut Ui<'_>,
+    profile: &Profile,
+    status: Option<&Phase>,
+    width: f32,
+    prefs: &Preferences,
+) -> (bool, bool) {
+    let mut edit = false;
+    let ink = ui.theme().accent;
+    let surface = ui.theme().background.mix(ink, 0.05);
+    let (_, hit) = ui
+        .column()
+        .w(width)
+        .p(11)
+        .gap(6)
+        .rounded_lg()
+        .bordered()
+        .bg(surface)
+        .hover(|s| s.bg(surface.mix(ink, 0.1)))
+        .children_with_response(|ui| {
+            ui.row().w_fill().gap(5).items_center().children(|ui| {
+                ui.avatar(profile.title())
+                    .size(27)
+                    .bg(surface.mix(ink, 0.17))
+                    .text_color(ink);
+                ui.text(profile.title())
+                    .w_fill()
+                    .truncate()
+                    .tooltip(profile.title());
+                edit = ui
+                    .button("")
+                    .icon(IconName::Edit)
+                    .icon_only()
+                    .small()
+                    .ghost()
+                    .tooltip("编辑服务器")
+                    .clicked();
+            });
+            let mut label = if profile.title() == profile.target.host {
+                "SSH".to_owned()
+            } else {
+                profile.target.host.clone()
+            };
+            if !profile.target.port.is_empty() {
+                label.push_str(&format!(" · {}", profile.target.port));
+            }
+            if !profile.group.is_empty() {
+                label.push_str(&format!(" · {}", profile.group));
+            }
+            ui.text(&label)
+                .text_sm()
+                .muted()
+                .w_fill()
+                .truncate()
+                .tooltip(&label);
+            let default = prefs.remote_path(&profile.target);
+            let text = match status {
+                Some(Phase::Online) => "切回已连接页面",
+                Some(Phase::Connecting) => "连接中",
+                Some(_) => "重新连接",
+                None if default.is_empty() => "连接服务器",
+                None => default,
+            };
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.icon(IconName::FolderOpen).size(14).text_color(ink);
+                ui.text(text)
+                    .text_sm()
+                    .text_color(ink)
+                    .w_fill()
+                    .truncate()
+                    .tooltip(text);
+            });
+        });
+    (hit.clicked() && !edit, edit)
+}

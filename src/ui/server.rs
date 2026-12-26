@@ -1,9 +1,10 @@
 //! The visible connection owns panels[1]. A background tab owns its own panel
 //! and channels, so returning home never tears down a live SSH session.
-use super::{Action, file_table, pane};
+use super::{Action, file_table, hosts::Hosts, pane};
 use crate::{
     directory::display,
     panel::{Endpoint, Move, Panel, address_for},
+    profiles::Preferences,
     remote::{Event, Failure, Identity, Session, Target},
     state::Navigation,
     transfer::Queue,
@@ -43,6 +44,7 @@ pub(super) struct Server {
     parked: Vec<Tab>,
     generation: u64,
     pub focus_on_switch: bool,
+    pub hosts: Hosts,
     pub history: HashMap<Identity, Navigation>,
     pub last: Option<Target>,
     retiring: Vec<JoinHandle<()>>,
@@ -87,6 +89,7 @@ impl Connection {
     fn poll(
         &mut self,
         p: &mut Panel,
+        prefs: &Preferences,
         history: &mut HashMap<Identity, Navigation>,
         retiring: &mut Vec<JoinHandle<()>>,
     ) {
@@ -100,7 +103,7 @@ impl Connection {
                     self.phase = Phase::Online;
                     *p = Panel::at(Endpoint::Remote(self.id), home.clone());
                     let nav = self.resolved.as_ref().and_then(|id| history.get(id));
-                    let path = nav.map(|v| v.restore(p)).unwrap_or(home);
+                    let path = p.start_path(nav, prefs.remote_path(&self.target));
                     p.address = address_for(&path);
                     session.load(p.begin(path, Move::Refresh, p.hidden));
                     continue;
@@ -214,6 +217,7 @@ impl Server {
         if old.connection.session.is_some() {
             self.parked.push(old);
         }
+        self.hosts.home();
         self.focus_on_switch = self.current.phase == Phase::Online;
         if self.current.phase == Phase::Online {
             self.last = Some(self.current.target.clone());
@@ -239,9 +243,10 @@ impl Server {
 
     pub fn poll(&mut self, p: &mut Panel, queue: &Queue) {
         self.retiring.retain(|t| !t.is_finished());
+        let prefs = &self.hosts.prefs;
         for tab in &mut self.parked {
             let conn = &mut tab.connection;
-            conn.poll(&mut tab.panel, &mut self.history, &mut self.retiring);
+            conn.poll(&mut tab.panel, prefs, &mut self.history, &mut self.retiring);
             if tab.panel.changed {
                 conn.remember(&tab.panel, &mut self.history);
                 tab.panel.changed = false;
@@ -259,7 +264,9 @@ impl Server {
         }
         self.parked
             .retain(|tab| tab.connection.phase != Phase::Offline(None));
-        self.current.poll(p, &mut self.history, &mut self.retiring);
+        self.current
+            .poll(p, prefs, &mut self.history, &mut self.retiring);
+        self.hosts.poll();
     }
 
     pub fn status(&self, p: &Panel) -> String {
@@ -270,7 +277,11 @@ impl Server {
             .map(|id| id.address.as_str())
             .unwrap_or(&c.target.host);
         match c.phase {
-            Phase::Idle => format!("服务器主页  ·  打开的连接 {}", self.parked.len()),
+            Phase::Idle => format!(
+                "服务器主页  ·  已保存 {} 台  ·  打开的连接 {}",
+                self.hosts.prefs.servers.len(),
+                self.parked.len()
+            ),
             Phase::Connecting => format!("正在连接 {host}…"),
             Phase::Online if p.listing.is_none() => format!("SFTP  ·  {host}  ·  尚未加载目录"),
             Phase::Online => format!("SFTP  ·  {host}  ·  {}", display(p.path().as_os_str())),
@@ -301,7 +312,11 @@ impl Server {
         ui.scroll().flex_row().w_fill().h(24).gap(4).children(|ui| {
             for c in connections {
                 let host = &c.target.host;
-                let title = host.as_str();
+                let title = self
+                    .hosts
+                    .prefs
+                    .find(&c.target)
+                    .map_or(host.as_str(), |v| v.title());
                 let icon = match c.phase {
                     Phase::Online => IconName::FolderOpen,
                     Phase::Connecting => IconName::Refresh,
@@ -380,39 +395,48 @@ impl Server {
                     ui.text(format_args!("正在连接 {}…", c.target.host)).muted();
                 }
                 Phase::Idle | Phase::Offline(_) => {
-                    let offline = c.phase != Phase::Idle;
-                    ui.row().w_fill().gap(5).children(|ui| {
-                        let host = ui
-                            .text_input(&mut c.target.host)
-                            .w_fill()
-                            .placeholder("SSH 别名或 用户@主机")
-                            .response();
-                        let port = ui
-                            .text_input(&mut c.target.port)
-                            .w(62)
-                            .placeholder("端口")
-                            .response();
-                        let button = ui
-                            .button(if offline { "重连" } else { "连接" })
-                            .primary()
-                            .clicked();
-                        start = (host.submitted() || port.submitted() || button)
-                            && ui.input().preedit.is_empty();
-                    });
-                    if let Phase::Offline(Some(reason)) = c.phase {
-                        if let Some(id) = &c.resolved {
-                            ui.text(&id.address)
+                    if self.hosts.list_visible() {
+                        let offline = c.phase != Phase::Idle;
+                        ui.row().w_fill().gap(5).children(|ui| {
+                            let host = ui
+                                .text_input(&mut c.target.host)
                                 .w_fill()
-                                .truncate()
-                                .tooltip(&id.address);
+                                .placeholder("SSH 别名或 用户@主机")
+                                .response();
+                            let port = ui
+                                .text_input(&mut c.target.port)
+                                .w(62)
+                                .placeholder("端口")
+                                .response();
+                            let button = ui
+                                .button(if offline { "重连" } else { "连接" })
+                                .primary()
+                                .clicked();
+                            start = (host.submitted() || port.submitted() || button)
+                                && ui.input().preedit.is_empty();
+                        });
+                        if let Phase::Offline(Some(reason)) = c.phase {
+                            if let Some(id) = &c.resolved {
+                                ui.text(&id.address)
+                                    .w_fill()
+                                    .truncate()
+                                    .tooltip(&id.address);
+                            }
+                            let danger = ui.theme().danger;
+                            ui.text(reason.message())
+                                .w_fill()
+                                .text_color(danger)
+                                .tooltip(reason.message());
                         }
-                        let danger = ui.theme().danger;
-                        ui.text(reason.message())
-                            .w_fill()
-                            .text_color(danger)
-                            .tooltip(reason.message());
                     }
-                    if p.listing.is_some() {
+                    if let Some(target) =
+                        self.hosts
+                            .draw(ui, runtime, width, &c.target, &self.parked, &self.last)
+                    {
+                        c.target = target;
+                        start = true;
+                    }
+                    if p.listing.is_some() && self.hosts.list_visible() {
                         let path = display(p.path().as_os_str());
                         ui.text(format_args!("上次列表 · {path}"))
                             .w_fill()
