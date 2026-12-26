@@ -1,6 +1,7 @@
 """Private KWin/XWayland child of verify-release.py. Never attach to a user display."""
 import ctypes as c
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -205,7 +206,18 @@ def test_transfers():
     os.environ.pop("WAYLAND_DISPLAY")
     os.environ.pop("WAYLAND_SOCKET", None)
     os.environ.update(XDG_SESSION_TYPE="x11", PATH=f"{base}:/usr/bin")
-    payload = home / "A-Payload"
+    local = home / "workspace"
+    payload = local / "A-Payload"
+    data = data / "projects"
+    data.mkdir()
+    config = home / ".config/q-scp/servers.json"
+    config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    config.write_text(json.dumps(dict(local_start="~/workspace", remote_start="~/projects",
+                                      font_family="Noto Sans")))
+    config.chmod(0o600)
+    aliases = home / ".ssh/config"
+    aliases.parent.mkdir(mode=0o700)
+    aliases.write_text("Host fixture unused\n    HostName example.invalid\nHost *\n")
     (payload / "empty").mkdir(parents=True)
     (payload / ".hidden").write_bytes(b"hidden")
     contents = bytes(range(256)) * 1537
@@ -214,10 +226,17 @@ def test_transfers():
     desktop = Desktop()
     desktop.start()
     print("PASS installed menu launcher, executable and X11 WM_CLASS", flush=True)
-    desktop.click(680, 108)
-    for char in "fixture":
-        desktop.key(char)
-    desktop.key("Return")
+    desktop.click(735, 136)
+    time.sleep(.25)
+    desktop.click(612, 177)
+    desktop.click(640, 566)
+    wait_for(lambda: len(json.loads(config.read_text()).get("servers", [])) == 1, "selective import")
+    saved = json.loads(config.read_text())["servers"][0]
+    check(saved["target"]["host"] == "fixture", "unexpected host saved")
+    check("unused" in aliases.read_text() and "unused" not in config.read_text(), "alias selection")
+    print("PASS selective import, original config preserved", flush=True)
+    time.sleep(.25)
+    desktop.click(708, 232)
     state = home / ".state/q-scp/navigation.json"
     wait_for(lambda: state.exists() and b"fixture" in state.read_bytes(), "SFTP login")
     time.sleep(.3)
@@ -232,12 +251,12 @@ def test_transfers():
     time.sleep(.6)
     desktop.click(680, 276)
     desktop.key("F5")
-    wait_for(lambda: (home / "result.txt").exists(), "F5 file download")
-    check((home / "result.txt").read_bytes() == b"downloaded", "downloaded content")
+    wait_for(lambda: (local / "result.txt").exists(), "F5 file download")
+    check((local / "result.txt").read_bytes() == b"downloaded", "downloaded content")
     check((payload / "中文 file.bin").read_bytes() == contents and (data / "result.txt").is_file(),
           "source retention")
     wait_for(lambda: not list(state.parent.glob("task-*.json")), "completed journal cleanup")
-    print("PASS installed binary, SSH alias, forced SFTP upload, download and SHA-256", flush=True)
+    print("PASS server card, configured local/remote defaults, forced SFTP upload, download and SHA-256", flush=True)
     desktop.close()
     desktop.start()
     time.sleep(.3)
