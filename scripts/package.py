@@ -92,7 +92,7 @@ def populate(root, binary, licenses):
         "share/doc/q-scp/README.md": ROOT / "README.md",
         "share/doc/q-scp/DEVELOPMENT_PLAN.md": ROOT / "DEVELOPMENT_PLAN.md",
     }
-    for name in ("user-guide.md", "release.md", "known-issues.md", "validation.md", "m5-benchmarks.csv"):
+    for name in ("user-guide.md", "release.md", "known-issues.md", "validation.md"):
         files[f"share/doc/q-scp/docs/{name}"] = ROOT / "docs" / name
     for dest, src in files.items():
         (root / dest).parent.mkdir(parents=True, exist_ok=True)

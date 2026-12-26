@@ -348,11 +348,7 @@ fn missing_restored_folder_requires_explicit_navigation() {
 }
 
 fn sftp_browser() -> (tempfile::TempDir, Fixture) {
-    connected_browser(true)
-}
-
-fn connected_browser(restricted: bool) -> (tempfile::TempDir, Fixture) {
-    let temp = crate::support::fixture(restricted, true).unwrap();
+    let temp = crate::support::fixture(true, true).unwrap();
     let mut f = Fixture::new();
     f.app = Browser::desktop(f.dir.path().join("本机"), f._runtime.handle().clone());
     f.ctx = Context::new(Theme::light().with_accent(cpui::Color::hex(0x126a74)));
@@ -890,43 +886,6 @@ fn reconnect_restores_only_the_matching_endpoint() {
     assert_eq!(f.app.panels[1].favorites, [deep]);
     assert_eq!(f.app.panels[1].back, [home]);
     assert!(f.app.panels[0].favorites.is_empty());
-}
-
-#[test]
-#[ignore = "requires rsync and local OpenSSH"]
-fn backend_picker_pins_job_and_exposes_manual_fallback() {
-    for restricted in [false, true] {
-        let (tmp, mut f) = connected_browser(restricted);
-        f.click(847., 28.);
-        assert_eq!(f.app.queue.backend, Backend::Rsync);
-        f.click(83., 245.);
-        f.key(Key::F5);
-        f.wait_for(|b| b.queue.jobs.len() == 1);
-        f.click(800., 28.);
-        assert_eq!(f.app.queue.backend, Backend::Sftp);
-        f.wait_for(|b| !b.queue.busy());
-        let job = &f.app.queue.jobs[0];
-        assert_eq!(job.plan.backend, Backend::Rsync);
-        if restricted {
-            assert!(job.result.as_ref().unwrap().offer_sftp);
-            assert!(!tmp.path().join("data/input.toml").exists());
-            f.click(981., 500.);
-            f.wait_for(|b| !b.queue.busy() && b.queue.jobs[0].attempts == 2);
-        }
-        let report = f.app.queue.jobs[0].result.as_ref().unwrap();
-        assert_eq!(
-            report.route.actual,
-            Some(if restricted {
-                Backend::Sftp
-            } else {
-                Backend::Rsync
-            })
-        );
-        assert_eq!(
-            std::fs::read(tmp.path().join("data/input.toml")).unwrap(),
-            b"n = 42\n"
-        );
-    }
 }
 
 fn hosts_fixture() -> Fixture {

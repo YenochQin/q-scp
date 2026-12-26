@@ -2,14 +2,13 @@
 pkgname=q-scp
 pkgver=@ARCH_VERSION@
 pkgrel=1
-pkgdesc='Dual-pane Linux file manager for SFTP and optional rsync over SSH'
+pkgdesc='Dual-pane Linux file manager for SFTP over SSH'
 arch=('x86_64')
 license=('LicenseRef-Unspecified')
 depends=('glibc>=2.43' 'libgcc' 'openssh' 'fontconfig' 'libxkbcommon'
          'wayland' 'libx11' 'libxcb' 'libxkbcommon-x11' 'libxcursor' 'libxrandr'
          'libxi' 'hicolor-icon-theme')
-optdepends=('rsync>=3.2.3: optional rsync over SSH transfers'
-            'noto-fonts: default open-source UI typeface'
+optdepends=('noto-fonts: default open-source UI typeface'
             'noto-fonts-cjk: Chinese interface and filenames')
 options=('!strip' '!debug' '!lto')
 source=('@ARCHIVE@')

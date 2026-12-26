@@ -43,15 +43,12 @@ fn check_reports_missing_tools_without_running_them() {
     let absent = invoke(root, &["--check"]);
     assert!(!absent.status.success());
     assert!(String::from_utf8_lossy(&absent.stdout).contains("openssh"));
-    for tool in ["ssh", "rsync"] {
-        let file = root.join(tool);
-        fs::write(&file, b"#!/bin/sh\n: > unexpected-execution\n").unwrap();
-        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
-        let result = invoke(root, &["--check"]);
-        let report = String::from_utf8_lossy(&result.stdout);
-        assert!(result.status.success() && report.contains("ssh 可用"));
-        assert_eq!(report.contains("未找到本机 rsync"), tool == "ssh");
-        assert!(!root.join("unexpected-execution").exists());
-    }
-    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    let file = root.join("ssh");
+    fs::write(&file, b"#!/bin/sh\n: > unexpected-execution\n").unwrap();
+    fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = invoke(root, &["--check"]);
+    let report = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success() && report.contains("ssh 可用"));
+    assert!(!root.join("unexpected-execution").exists());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
 }

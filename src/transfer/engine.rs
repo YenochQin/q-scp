@@ -1,4 +1,3 @@
-mod accelerate;
 use super::{
     Collision, Conflict, Control, Decision, Item, Plan, Progress, Report, Rules,
     io::{self, Children, Folder, Side, Stream, uncertain},
@@ -195,8 +194,6 @@ impl Worker<'_> {
                     self.report.notes.insert(0, detail);
                     self.report.review = None;
                     self.report.reviewed = true;
-                    self.report.offer_sftp =
-                        self.report.route.actual == Some(super::Backend::Rsync);
                     self.report.failures.push(item);
                 }
                 Err(e) => self.report.notes.push(format!("核对失败 · {e}")),
@@ -230,12 +227,6 @@ impl Worker<'_> {
         self.report.notes.retain(|n| {
             n.starts_with("请检查临时项") || n.starts_with("跳过 ") || n.contains("属性未保留")
         });
-        self.report.offer_sftp = false;
-        self.report.stats = None;
-        self.report.unchanged = 0;
-        if self.route(&pending) {
-            return;
-        }
         for item in pending {
             if self.report.needs_review() {
                 self.report.failures.push(item);
@@ -382,7 +373,7 @@ impl Worker<'_> {
         Ok(decision)
     }
 
-    // Both backends must authorize the same source/target pair before writing.
+    // Resolve conflicts before creating a temporary file or mutating the target.
     fn authorize(&mut self, item: &mut Item, from: &Entry, dst: &Folder<'_>) -> Result<Permit> {
         let mut existing = dst.stat(name(&item.dst))?;
         // Identical spelling on disjoint machines is common. A missing target
@@ -514,7 +505,7 @@ impl Worker<'_> {
             .with_file_name(format!(".q-scp-{random:016x}.part"));
         self.check()?;
         let mut checkpoint = Checkpoint {
-            backend: super::Backend::Sftp,
+            review_required: false,
             source: item.src.clone(),
             destination: item.dst.clone(),
             temporary: temp.clone(),

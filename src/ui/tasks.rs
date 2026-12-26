@@ -41,9 +41,6 @@ fn timestamp(t: i64) -> String {
 fn summary(job: &Job, p: &Progress) -> String {
     if let Some(r) = &job.result {
         let mut status = format!("{} · 完成 {} · {}", r.label(), r.completed, bytes(r.bytes));
-        if r.unchanged > 0 {
-            status.push_str(&format!(" · 未变化 {}", r.unchanged));
-        }
         if r.skipped > 0 {
             status.push_str(&format!(" · 跳过 {}", r.skipped));
         }
@@ -65,13 +62,6 @@ fn summary(job: &Job, p: &Progress) -> String {
     }
     if p.conflict.is_some() {
         return "同名冲突 · 请选择处理方式".into();
-    }
-    if let Some(done) = p.estimated {
-        return format!(
-            "rsync 预估 {} / {}",
-            bytes(done),
-            bytes(p.total.unwrap_or_default())
-        );
     }
     let mut s = format!("{} · {}", p.stage, bytes(p.bytes));
     if let Some(n) = p.total {
@@ -96,18 +86,6 @@ fn line(ui: &mut Ui<'_>, v: String) {
 
 fn draw_job(ui: &mut Ui<'_>, job: &mut Job) {
     let p = job.progress();
-    let route = job.result.as_ref().map_or(&p.route, |r| &r.route);
-    let backend = route.actual.map_or_else(
-        || {
-            if job.result.is_some() {
-                "未执行"
-            } else {
-                job.plan.backend.label()
-            }
-        },
-        |b| b.label(),
-    );
-    let reason = route.reason.clone();
     let conflict = job.active() && p.conflict.is_some() && !job.cancelling();
     ui.column()
         .w_fill()
@@ -130,7 +108,6 @@ fn draw_job(ui: &mut Ui<'_>, job: &mut Job) {
                 ui.text(dir).text_color(ink).text_sm();
                 let name = display(&job.plan.entry.name);
                 ui.text(&name).w_fill().truncate().tooltip(&name);
-                ui.text(backend).text_sm().tooltip(&reason);
                 let host = &job.plan.host.address;
                 ui.text(host)
                     .w(125)
@@ -164,7 +141,6 @@ fn draw_job(ui: &mut Ui<'_>, job: &mut Job) {
                         job.cancel();
                     }
                 } else if let Some(r) = &job.result {
-                    let switch = r.offer_sftp && r.retryable();
                     let button = if r.needs_review() {
                         Some("核对")
                     } else if r.retryable() {
@@ -176,10 +152,7 @@ fn draw_job(ui: &mut Ui<'_>, job: &mut Job) {
                     } else {
                         None
                     };
-                    if switch && ui.button("改用 SFTP").small().outline().clicked() {
-                        job.switch_to_sftp();
-                        ui.request_repaint();
-                    } else if let Some(text) = button
+                    if let Some(text) = button
                         && ui.button(text).small().primary().clicked()
                     {
                         job.retry();
@@ -237,24 +210,10 @@ fn draw_job(ui: &mut Ui<'_>, job: &mut Job) {
                 line(
                     ui,
                     format!(
-                        "{backend} · 批次 {} · 第 {} 次 · {} · {}",
+                        "SFTP · 批次 {} · 第 {} 次 · {} · {}",
                         job.batch, job.attempts, started, job.plan.host.address
                     ),
                 );
-                if !reason.is_empty() {
-                    line(ui, format!("选择依据    {reason}"));
-                }
-                if let Some(stats) = job.result.as_ref().and_then(|r| r.stats.as_ref()) {
-                    line(
-                        ui,
-                        format!(
-                            "rsync 收发 {} · 新数据 {} · 匹配数据 {}",
-                            bytes(stats.wire),
-                            bytes(stats.literal),
-                            bytes(stats.matched)
-                        ),
-                    );
-                }
                 line(ui, format!("源    {}", path(&job.plan.src)));
                 line(ui, format!("目标  {}", path(dst)));
             }
@@ -280,9 +239,6 @@ pub(super) fn draw(ui: &mut Ui<'_>, queue: &mut Queue) {
         .filter(|j| j.active() && j.started.is_some())
     {
         let p = job.progress();
-        if p.stage == "rsync 传输中" {
-            ui.request_repaint_after(std::time::Duration::from_millis(180));
-        }
         speed += p.speed;
         conflicts += usize::from(p.conflict.is_some());
     }

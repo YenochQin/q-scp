@@ -91,18 +91,35 @@ impl Navigation {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Settings {
-    #[serde(default)]
-    pub backend: crate::transfer::Backend,
     pub local: Option<Navigation>,
     pub hosts: Vec<(Identity, Navigation)>,
     pub last: Option<Target>,
     pub split: f32,
 }
 
+fn read_review_flag<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Flag {
+        Current(bool),
+        Legacy(String),
+    }
+    Ok(match Flag::deserialize(de)? {
+        Flag::Current(value) => value,
+        Flag::Legacy(name) => name != "Sftp",
+    })
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Checkpoint {
-    #[serde(default)]
-    pub backend: crate::transfer::Backend,
+    // Older directory-staging checkpoints must be inspected before a new copy.
+    #[serde(
+        default,
+        alias = "backend",
+        deserialize_with = "read_review_flag",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub review_required: bool,
     #[serde(with = "path")]
     pub source: PathBuf,
     #[serde(with = "path")]

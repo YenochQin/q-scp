@@ -2,8 +2,6 @@
 use std::{env, ffi::OsStr};
 
 pub const SSH_HINT: &str = "未找到可执行的 ssh。请安装 OpenSSH 客户端（Arch/CachyOS 软件包 openssh）并检查 PATH。本机浏览仍可用。";
-pub const RSYNC_HINT: &str =
-    "未找到本机 rsync。可继续使用 SFTP，或安装 rsync 3.2.3 及以上版本后重试。";
 pub const DISPLAY_HINT: &str = "未检测到图形会话。请在 Wayland 或 X11 桌面中启动 q-scp。";
 
 fn executable(path: &OsStr, name: &str) -> bool {
@@ -42,14 +40,6 @@ pub fn check() -> bool {
     );
     println!(
         "{}",
-        if available("rsync") {
-            "rsync 已找到（可选，版本与远端能力在传输前检查）"
-        } else {
-            RSYNC_HINT
-        }
-    );
-    println!(
-        "{}",
         if display_available() {
             "已检测到图形会话环境变量"
         } else {
@@ -74,8 +64,8 @@ mod tests {
         assert!(!executable(p, "ssh"));
         fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(executable(p, "ssh"));
-        assert!(!executable(p, "rsync"));
-        fs::create_dir(d.path().join("rsync")).unwrap();
-        assert!(!executable(p, "rsync"));
+        assert!(!executable(p, "folder"));
+        fs::create_dir(d.path().join("folder")).unwrap();
+        assert!(!executable(p, "folder"));
     }
 }

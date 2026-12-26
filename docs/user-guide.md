@@ -1,10 +1,10 @@
-# q-scp 0.3.0-rc.2 用户指南
+# q-scp 0.3.0-rc.3 用户指南
 
-q-scp 是 Linux 双栏文件管理器。左栏为本机，右栏为 SSH 服务器。默认使用 SFTP，可选 rsync。只提供复制，源文件保留。以下终端示例使用 fish。
+q-scp 是 Linux 双栏文件管理器。左栏为本机，右栏为 SSH 服务器。通过 SFTP over SSH 浏览和传输文件。只提供复制，源文件保留。以下终端示例使用 fish。
 
 ## 选择安装方式
 
-本候选包面向 **Linux x86_64、glibc 2.43 及以上**。需要可用的 Wayland 或 X11 图形会话、libgcc、字体和键盘库。远端功能需要本机 OpenSSH 客户端及服务器的 SFTP 子系统。未安装 rsync 可直接使用 SFTP。无需安装 Rust 即可使用二进制包。
+本候选包面向 **Linux x86_64、glibc 2.43 及以上**。需要可用的 Wayland 或 X11 图形会话、libgcc、字体和键盘库。远端功能需要本机 OpenSSH 客户端及服务器的 SFTP 子系统。无需安装 Rust 即可使用二进制包。
 
 两种安装方式选一种。包未签名，使用可信来源的文件。下载完整发布目录后，可在同一目录执行 `sha256sum -c SHA256SUMS` 核对文件一致性。若只有一个包，请单独与发布清单中的对应 SHA-256 值比对。
 
@@ -13,20 +13,20 @@ q-scp 是 Linux 双栏文件管理器。左栏为本机，右栏为 SSH 服务�
 在含有软件包的目录执行以下命令。pacman 会解析依赖。
 
 ```fish
-sudo pacman -U ./q-scp-0.3.0rc2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./q-scp-0.3.0rc3-1-x86_64.pkg.tar.zst
 q-scp --check
 q-scp
 ```
 
-如需中文字体和 rsync，可安装 `noto-fonts-cjk` 和 `rsync`。卸载应用使用 `sudo pacman -R q-scp`，保留个人导航和任务记录。
+如需中文字体，可安装 `noto-fonts-cjk`。卸载应用使用 `sudo pacman -R q-scp`，保留个人导航和任务记录。
 
 ### 当前用户安装或直接运行
 
 可先用 `uname -m` 和 `getconf GNU_LIBC_VERSION` 检查环境。已解压时从第三行开始执行。直接运行无需 Python。
 
 ```fish
-tar -xzf q-scp-0.3.0-rc.2-linux-x86_64.tar.gz
-cd q-scp-0.3.0-rc.2-linux-x86_64
+tar -xzf q-scp-0.3.0-rc.3-linux-x86_64.tar.gz
+cd q-scp-0.3.0-rc.3-linux-x86_64
 ./bin/q-scp --check
 ./bin/q-scp
 ```
@@ -67,10 +67,9 @@ python3 install.py
 5. 查看底部的方向和实际目标。点击「上传 →」「← 下载」或在源列表按 F5，文件会复制到对侧已打开的目录。对侧选中项不会改变目标。拖到高亮的真实目录行可以直接复制到该子目录。Ctrl、Shift 和 Ctrl+A 可多选，目录复制包含隐藏文件和空目录。
 6. 在任务区查看结果。文件同名可跳过、保留两者或明确覆盖。目录同名可合并，内部冲突逐项处理。「本批次同类冲突」仅作用于当前批次。共享挂载下请先确认两端没有重叠。重要数据请另做内容校验。
 
-## 选择后端与处理异常
+## 传输与处理异常
 
-- **SFTP** 是初始选项。仅开放 SFTP 的账号可用。顶部切换后端只影响新任务。
-- **自动** 对符合条件的单层小文件目录及大文件上传先检查 rsync，其余使用 SFTP。**rsync** 需要两端版本至少为 3.2.3、可执行远端命令且路径一致。预检未通过时可点「改用 SFTP」。多层目录和链接使用 SFTP。
+- **SFTP** 是唯一的远程传输方式。应用只请求 SSH 的 SFTP 子系统，服务端可以禁用远端命令。再次复制同名文件时，选择覆盖会完整重传文件。
 - **取消或部分完成** 时已提交文件保留。排除空间和权限问题后按「重试」。关闭窗口时可等待、取消任务并退出或返回。
 - **待核对** 表示写入结果可能未知。请重新连接并核对目标及暂存项。不要根据文件长度或同名后缀自行判断归属。出现「中断任务」时，连接原服务器后由用户决定是否从头重传。应用不自动续写或删除旧临时项。
 - 正式状态存放于 `$XDG_STATE_HOME/q-scp`，默认 `~/.local/state/q-scp`。目录需由本人独占，包含连接标识、路径和任务记录。卸载不会移除它。分享错误报告时请隐去用户名、主机、路径和认证信息。
@@ -83,9 +82,8 @@ python3 install.py
 | 没有窗口 | 从图形会话中的终端启动，检查显示环境变量、Wayland/X11 客户端库、libxkbcommon 与字体。 |
 | 中文显示为方框 | 安装中文字体并重新启动，例如 Arch 的 noto-fonts-cjk。 |
 | 找不到 ssh | 安装 [openssh](https://archlinux.org/packages/core/x86_64/openssh/)，确认桌面会话的 PATH 中有 ssh。此时仍能浏览本机。 |
-| 找不到 rsync | 保持 SFTP，或安装 [rsync](https://archlinux.org/packages/extra/x86_64/rsync/) 并检查远端条件。 |
 | 未能保存状态 | 检查是否有另一实例占用目录，或状态目录权限、磁盘空间是否异常。 |
 
-`--check` 不发起 SSH 连接。未找到 ssh 时退出码非零。未安装可选的 rsync 或没有显示环境变量时会单独提示。命令不能证明服务器可登录或窗口可正常打开。
+`--check` 不发起 SSH 连接。未找到 ssh 时退出码非零。没有显示环境变量时会单独提示。命令不能证明服务器可登录或窗口可正常打开。
 
 系统安装后，详细说明和已知问题位于 `/usr/share/doc/q-scp/` 下的 README.md 与 docs/known-issues.md。用户安装时在对应的数据目录中查看 doc/q-scp。第三方声明位于同级数据目录下的 licenses/q-scp。

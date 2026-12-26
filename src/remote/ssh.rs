@@ -1,4 +1,4 @@
-//! Browsing only opens the SFTP subsystem. Optional rsync reuses these SSH options.
+//! Both browsing and file transfer request only the SSH SFTP subsystem.
 use std::{io, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
     io::AsyncReadExt,
@@ -88,7 +88,7 @@ impl Target {
         Ok(())
     }
 
-    pub(crate) fn transport(&self) -> Command {
+    pub fn command(&self, describe: bool) -> Command {
         let mut cmd = Command::new("ssh");
         cmd.kill_on_drop(true)
             .env("LC_ALL", "C")
@@ -123,11 +123,6 @@ impl Target {
         if !self.port.is_empty() {
             cmd.arg("-p").arg(&self.port);
         }
-        cmd
-    }
-
-    pub fn command(&self, describe: bool) -> Command {
-        let mut cmd = self.transport();
         if describe {
             cmd.arg("-G");
         }

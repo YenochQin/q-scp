@@ -48,11 +48,11 @@ def probe(binary, env, tmp):
     empty.mkdir()
     no_tools = dict(env, PATH=str(empty))
     report = run(binary, "--check", env=no_tools, code=1)
-    check("openssh" in report and "未找到本机 rsync" in report, "missing tools not reported")
+    check("openssh" in report, "missing SSH not reported")
     (empty / "ssh").symlink_to("/usr/bin/ssh")
     report = run(binary, "--check", env=no_tools)
-    check("ssh 可用" in report and "未找到本机 rsync" in report, "optional rsync blocks SSH")
-    check("rsync 已找到" in run(binary, "--check", env=env), "full dependency check")
+    check("ssh 可用" in report, "SSH alone must be sufficient")
+    check("ssh 可用" in run(binary, "--check", env=env), "full dependency check")
     check(not Path(env["XDG_STATE_HOME"]).exists(), "CLI probe changed navigation state")
 
 
@@ -67,7 +67,7 @@ def pacman(work, env, manifest):
     config.write_text("[options]\nArchitecture = x86_64\nSigLevel = Optional\n")
     package_info = run("bsdtar", "-xOf", ARCH, ".PKGINFO", env=env)
     deps = [line.split(" = ", 1)[1] for line in package_info.splitlines() if line.startswith("depend = ")]
-    check("openssh" in deps and "rsync" not in deps, "wrong dependency classification")
+    check("openssh" in deps, "wrong dependency classification")
     run("pacman", "-T", *deps, env=env)
     info = subprocess.check_output(["bsdtar", "-xOf", ARCH, ".BUILDINFO"])
     mtree = gzip.decompress(subprocess.check_output(["bsdtar", "-xOf", ARCH, ".MTREE"]))
@@ -128,7 +128,7 @@ def main():
               "private build path in binary")
         check("not found" not in run("ldd", tree / "bin/q-scp", env=env), "unresolved shared library")
         probe(tree / "bin/q-scp", env, work)
-        print("PASS checksums, version, help, headless failure and missing SSH/rsync handling")
+        print("PASS checksums, version, help, headless failure and missing SSH handling")
         pacman(work, env, manifest)
         install = [sys.executable, tree / "install.py"]
         binary = home / ".local/bin/q-scp"

@@ -58,7 +58,7 @@ def wayland_start():
                 data = os.pread(trace.fileno(), 2**20, 0)
                 return b'set_app_id("q-scp")' in data and b'attach(wl_buffer' in data
             wait_for(rendered, "Wayland app ID and buffer")
-            print("PASS native Wayland first frame with neither ssh nor rsync", flush=True)
+            print("PASS native Wayland first frame without ssh", flush=True)
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -100,6 +100,8 @@ Host *
     wrapper = base / "ssh"
     wrapper.write_text("""#!/usr/bin/python3
 import os, sys
+if sys.argv[-4:] != ['-s', '--', 'fixture', 'sftp']:
+    sys.exit(1)
 os.execv('/usr/bin/ssh', ['ssh', '-F', os.path.join(os.path.dirname(__file__), 'client.conf'), *sys.argv[1:]])
 """)
     wrapper.chmod(0o700)
@@ -137,7 +139,8 @@ class Desktop:
         return False
 
     def start(self):
-        subprocess.run(["gio", "launch", entry], check=True, timeout=5)
+        subprocess.run(["/usr/bin/gio", "launch", entry], check=True, timeout=5,
+                       env=dict(os.environ, PATH=str(runtime / "ssh-test")))
         wait_for(self.locate, "installed application launched via desktop entry")
         time.sleep(.4)
         self.x.XSetInputFocus(self.display, self.window, 1, 0)
