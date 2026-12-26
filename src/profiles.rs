@@ -30,6 +30,9 @@ impl Profile {
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Preferences {
+    pub font_family: String,
+    pub local_start: String,
+    pub remote_start: String,
     pub servers: Vec<Profile>,
 }
 
@@ -54,6 +57,11 @@ pub fn initial_path(home: &Path, configured: &str) -> Option<PathBuf> {
 
 impl Preferences {
     pub fn validate(&self) -> io::Result<()> {
+        if self.font_family.contains(char::is_control) || self.font_family.len() > 256 {
+            return Err(Error::other("字体名称无效"));
+        }
+        validate_path(&self.local_start)?;
+        validate_path(&self.remote_start)?;
         let mut seen = HashSet::new();
         for p in &self.servers {
             p.target.validate().map_err(|e| Error::other(e.message()))?;
@@ -73,7 +81,8 @@ impl Preferences {
     pub fn remote_path(&self, target: &Target) -> &str {
         self.find(target)
             .map(|p| p.start.as_str())
-            .unwrap_or_default()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.remote_start)
     }
 }
 
@@ -116,4 +125,65 @@ pub fn save(dir: &Path, previous: &Preferences, next: &Preferences) -> io::Resul
         return Err(Error::other("配置已在外部修改，请重启后重试"));
     }
     state::save(dir, "servers.json", next)
+}
+
+pub fn fonts(preferred: &str) -> cpui::FontSet {
+    let mut stack = Vec::new();
+    for name in [
+        preferred.trim(),
+        "Noto Sans",
+        "Noto Sans CJK SC",
+        "sans-serif",
+    ] {
+        if !name.is_empty() {
+            stack.push(cpui::FontSpec::Name(name.to_owned()));
+        }
+    }
+    let mut fonts = cpui::FontSet::default();
+    fonts.ui = stack.clone();
+    fonts.mono = stack;
+    fonts.cjk_language = Some("zh-CN".to_owned());
+    fonts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn defaults_are_private_validated_and_do_not_overwrite_external_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("config");
+        let mut values = Preferences {
+            local_start: "~/projects".into(),
+            remote_start: "/data".into(),
+            font_family: "Noto Sans CJK SC".into(),
+            ..Default::default()
+        };
+        save(&dir, &Preferences::default(), &values).unwrap();
+        assert_eq!(load(&dir).unwrap().font_family, "Noto Sans CJK SC");
+        assert_eq!(
+            dir.join("servers.json")
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(save(&dir, &Preferences::default(), &values).is_err());
+        values.remote_start = "relative".into();
+        assert!(values.validate().is_err());
+        assert_eq!(
+            initial_path(Path::new("/home/test"), "~/projects").unwrap(),
+            Path::new("/home/test/projects")
+        );
+        assert_eq!(
+            initial_path(Path::new("/login"), "~").unwrap(),
+            Path::new("/login")
+        );
+        assert!(matches!(&fonts("").ui[0],cpui::FontSpec::Name(v) if v=="Noto Sans"));
+        assert!(matches!(&fonts("Custom UI").ui[0],cpui::FontSpec::Name(v) if v=="Custom UI"));
+    }
 }

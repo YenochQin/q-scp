@@ -93,6 +93,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let options = cpui::Options::new("q-scp  ·  双栏文件管理器")
         .app_id("q-scp")
+        .fonts(app.fonts())
         .icon(cpui::Bitmap::from_png(include_bytes!(
             "../packaging/linux/q-scp.png"
         ))?)

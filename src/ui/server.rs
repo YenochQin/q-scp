@@ -382,6 +382,14 @@ impl Server {
                         .small()
                         .outline()
                         .clicked();
+                } else if ui
+                    .button("设置")
+                    .small()
+                    .icon(IconName::Settings)
+                    .outline()
+                    .clicked()
+                {
+                    self.hosts.settings();
                 }
             });
             let c = &mut self.current;

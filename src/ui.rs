@@ -69,6 +69,13 @@ impl Browser {
         }
         self
     }
+    pub fn fonts(&self) -> cpui::FontSet {
+        crate::profiles::fonts(
+            self.server
+                .as_ref()
+                .map_or("", |s| &s.hosts.prefs.font_family),
+        )
+    }
     pub fn desktop(home: PathBuf, runtime: Handle) -> Self {
         let panels = [
             Panel::at(Endpoint::Desktop, home),
@@ -552,7 +559,6 @@ fn pane(
             let addr = ui
                 .text_input(&mut p.address)
                 .w_fill()
-                .mono()
                 .disabled(address_blocked)
                 .response();
             drag::target(ui, &addr, Zone::Current, &mut action);
@@ -764,15 +770,15 @@ impl App for Browser {
             if self.split <= 0. {
                 self.split = available / 2.;
             }
-            if let Some(nav) = &self.state.local {
-                let p = &mut self.panels[0];
-                let path = nav.restore(p);
-                p.address = crate::panel::address_for(&path);
-                let req = p.begin(path, Move::Refresh, p.hidden);
-                self.load(ui, 0, req);
-            } else {
-                self.refresh(ui, 0);
-            }
+            let configured = self
+                .server
+                .as_ref()
+                .map_or("", |s| s.hosts.prefs.local_start.as_str());
+            let p = &mut self.panels[0];
+            let path = p.start_path(self.state.local.as_ref(), configured);
+            p.address = crate::panel::address_for(&path);
+            let req = p.begin(path, Move::Refresh, p.hidden);
+            self.load(ui, 0, req);
             if !browsing {
                 self.refresh(ui, 1);
             }

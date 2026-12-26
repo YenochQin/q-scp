@@ -934,9 +934,59 @@ fn hosts_fixture() -> Fixture {
     let root = f.dir.path();
     f.app = Browser::desktop(root.join("本机"), f._runtime.handle().clone())
         .with_profiles(Some(root.join("config")));
+    f.screen = Offscreen::with_fonts(1100., 680., 1., &f.app.fonts()).unwrap();
     f.ctx = Context::new(Theme::dark().with_accent(cpui::Color::hex(0x62d4cb)));
     f.settle();
     f
+}
+
+#[test]
+fn settings_override_history_and_can_be_cleared() {
+    let mut f = hosts_fixture();
+    let root = f.dir.path().to_path_buf();
+    let config = root.join("config");
+    let handle = f._runtime.handle().clone();
+    f.click(1056., 66.);
+    for (y, text) in [
+        (161., "~/Project_A"),
+        (225., "/data"),
+        (359., "Noto Sans CJK SC"),
+    ] {
+        f.click(680., y);
+        f.ctx.input.text.push_str(text);
+        f.frame();
+    }
+    f.click(634., 566.);
+    f.wait_for(|b| b.server.as_ref().unwrap().hosts.list_visible());
+    let prefs = crate::profiles::load(&config).unwrap();
+    assert_eq!(prefs.local_start, "~/Project_A");
+    assert_eq!(prefs.remote_start, "/data");
+    assert_eq!(prefs.font_family, "Noto Sans CJK SC");
+    let state = root.join("nav");
+    let launch = || {
+        Browser::desktop(root.join("本机"), handle.clone())
+            .with_state(crate::state::Store::at(state.clone()))
+            .with_profiles(Some(config.clone()))
+    };
+    f.app = launch();
+    f.settle();
+    assert_eq!(f.app.panels[0].path(), root.join("本机/Project_A"));
+    f.edit_path("empty");
+    f.key(Key::Enter);
+    assert_eq!(f.app.panels[0].path(), root.join("本机/Project_A/empty"));
+    f.app = Browser::desktop(root.clone(), handle.clone());
+    f.app = launch();
+    f.settle();
+    assert_eq!(f.app.panels[0].path(), root.join("本机/Project_A"));
+    let mut p = prefs.clone();
+    p.local_start = "/no-such-q-scp-start-directory".into();
+    crate::profiles::save(&config, &prefs, &p).unwrap();
+    f.app = Browser::desktop(root.clone(), handle.clone());
+    f.app = launch();
+    f.settle();
+    assert!(f.app.panels[0].error.is_some() && f.app.panels[0].listing.is_none());
+    f.click(31., 97.);
+    assert_eq!(f.app.panels[0].path(), root.join("本机"));
 }
 
 fn test_profile(tmp: &tempfile::TempDir, alias: &str, path: &str) -> crate::profiles::Profile {
@@ -971,8 +1021,9 @@ fn two_live_tabs_keep_independent_directories_and_transfers() {
     std::fs::create_dir_all(global.join("child")).unwrap();
     std::fs::write(global.join("child/input.toml"), b"old").unwrap();
     let server = f.app.server.as_mut().unwrap();
+    server.hosts.prefs.remote_start = "~/global".into();
     server.hosts.prefs.servers = vec![
-        test_profile(&a, "ws2", "~/global"),
+        test_profile(&a, "ws2", ""),
         test_profile(&b, "ws3", "~/alternate"),
     ];
     f.settle();

@@ -21,6 +21,11 @@ enum Page {
         draft: Profile,
         remove: bool,
     },
+    Defaults {
+        local: String,
+        remote: String,
+        font: String,
+    },
 }
 
 enum Update {
@@ -62,6 +67,14 @@ impl Hosts {
         if self.dir.is_some() {
             self.error.clear();
         }
+    }
+    pub fn settings(&mut self) {
+        self.home();
+        self.page = Page::Defaults {
+            local: self.prefs.local_start.clone(),
+            remote: self.prefs.remote_start.clone(),
+            font: self.prefs.font_family.clone(),
+        };
     }
     fn background(
         &mut self,
@@ -105,10 +118,16 @@ impl Hosts {
         self.pending = None;
         match result {
             Ok(Update::Saved(next)) => {
+                let font_changed = next.font_family != self.prefs.font_family;
                 self.prefs = next;
                 self.filter.clear();
                 self.home();
-                self.message = "已保存".into();
+                self.message = if font_changed {
+                    "已保存，重启后应用新字体"
+                } else {
+                    "已保存"
+                }
+                .into();
             }
             Err(e) => self.error = e.to_string(),
         }
@@ -207,6 +226,14 @@ impl Hosts {
                             ui.text("可直接连接，或点「新增」保存常用服务器。")
                                 .text_sm()
                                 .muted();
+                            if ui.button("设置默认目录与字体").small().outline().clicked()
+                            {
+                                go = Some(Page::Defaults {
+                                    local: self.prefs.local_start.clone(),
+                                    remote: self.prefs.remote_start.clone(),
+                                    font: self.prefs.font_family.clone(),
+                                });
+                            }
                         });
                 } else {
                     let query = self.filter.trim().to_lowercase();
@@ -283,7 +310,12 @@ impl Hosts {
                             .gap(4)
                             .children(|ui| field(ui, "分组", &mut draft.group, "可选"));
                     });
-                    field(ui, "连接后打开", &mut draft.start, "例如 /data");
+                    field(
+                        ui,
+                        "连接后打开",
+                        &mut draft.start,
+                        "继承远端默认目录，例如 /data",
+                    );
                     ui.text("~ 表示登录目录。保存不会中断现有连接。")
                         .text_sm()
                         .muted();
@@ -317,6 +349,49 @@ impl Hosts {
                         } else {
                             *remove = true;
                         }
+                    }
+                });
+            }
+            Page::Defaults {
+                local,
+                remote,
+                font,
+            } => {
+                ui.heading("默认目录与字体");
+                ui.scroll().w_fill().h_fill().gap(9).children(|ui| {
+                    field(ui, "本机启动目录", local, "留空恢复上次目录");
+                    field(ui, "远端默认目录", remote, "例如 /data");
+                    ui.text("单台服务器的设置优先。两处都留空时恢复上次目录。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                    ui.text("可用绝对路径或 ~/子目录，~ 表示主目录。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                    ui.separator();
+                    field(
+                        ui,
+                        "界面字体（重启生效）",
+                        font,
+                        "Noto Sans / Noto Sans CJK SC",
+                    );
+                    ui.text("输入已安装的字体族名，留空恢复默认非衬线字体。")
+                        .w_fill()
+                        .text_sm()
+                        .muted();
+                });
+                ui.row().gap(7).children(|ui| {
+                    if ui.button("保存").primary().clicked() {
+                        save = Some(Preferences {
+                            local_start: local.clone(),
+                            remote_start: remote.clone(),
+                            font_family: font.trim().to_owned(),
+                            servers: self.prefs.servers.clone(),
+                        });
+                    }
+                    if ui.button("返回").outline().clicked() {
+                        go = Some(Page::List);
                     }
                 });
             }
