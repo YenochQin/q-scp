@@ -1958,6 +1958,7 @@ dependencies = [
  "cpui",
  "futures-util",
  "openssh-sftp-client",
+ "rustix 1.1.7",
  "tempfile",
  "tokio",
 ]

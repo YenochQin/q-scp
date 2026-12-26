@@ -4,6 +4,7 @@ use openssh_sftp_client::Sftp;
 use std::{
     error::Error,
     fs,
+    os::unix::fs::PermissionsExt,
     process::{Command, Stdio},
     time::Duration,
 };
@@ -24,7 +25,9 @@ async fn ssh_subsystem_and_commit_semantics() -> Result<()> {
 }
 
 async fn probe(restricted: bool, posix: bool) -> Result<()> {
-    let temp = tempfile::tempdir_in("/tmp")?;
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
     let dir = temp.path();
     for name in ["host", "client"] {
         assert!(

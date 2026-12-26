@@ -1,0 +1,59 @@
+mod local;
+mod panel;
+mod ui;
+
+use local::Root;
+use std::{env, fs, io, os::unix::fs::PermissionsExt, path::Path};
+
+fn demo(dir: &Path) -> io::Result<[Root; 2]> {
+    let left = dir.join("本机");
+    let right = dir.join("服务器");
+    fs::create_dir_all(left.join("Project_A/empty"))?;
+    fs::write(left.join("Project_A/.hidden"), "hidden\n")?;
+    fs::write(left.join("Project_A/readme.txt"), "q-scp\n")?;
+    fs::write(left.join("input.toml"), "n = 42\n")?;
+    fs::create_dir_all(right.join("archive"))?;
+    fs::create_dir_all(right.join("data/jobs/01/02/03/04/05/06/07/08"))?;
+    fs::write(right.join("output.log"), "done\n")?;
+    Root::pair(&left, &right)
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let scratch;
+    let (roots, notice) = match args.as_slice() {
+        [] => {
+            scratch = tempfile::Builder::new()
+                .permissions(fs::Permissions::from_mode(0o700))
+                .prefix("q-scp-demo-")
+                .tempdir()?;
+            (demo(scratch.path())?, "临时演示 · 退出清空")
+        }
+        [flag, left, right] if flag == "--demo" => (
+            Root::pair(Path::new(left), Path::new(right))?,
+            "本机测试 · 更改将保留",
+        ),
+        _ => {
+            return Err("用法  q-scp [--demo 本机测试目录 服务器测试目录]".into());
+        }
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .build()?;
+    let options = cpui::Options::new("q-scp  ·  双栏复制")
+        .themes(
+            cpui::Theme::light().with_accent(cpui::Color::hex(0x126a74)),
+            cpui::Theme::dark().with_accent(cpui::Color::hex(0x62d4cb)),
+        )
+        .size(1100, 680)
+        .min_size(760, 460);
+    cpui::run(
+        options,
+        ui::Browser::new(roots, notice, runtime.handle().clone()),
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
