@@ -39,6 +39,7 @@ pub struct Browser {
     panels: [Panel; 2],
     server: Option<Server>,
     notice: &'static str,
+    has_rsync: bool,
     tx: SyncSender<Event>,
     rx: Receiver<Event>,
     runtime: Handle,
@@ -67,7 +68,7 @@ impl Browser {
             Panel::at(Endpoint::Disconnected, "/".into()),
         ];
         let mut server = Server::default();
-        if !crate::remote::available() {
+        if !crate::dependencies::available("ssh") {
             server.phase = Phase::Offline(Some(crate::remote::Failure::Missing));
         }
         Self::init(panels, "SSH / SFTP", runtime, Some(server))
@@ -85,6 +86,7 @@ impl Browser {
             panels,
             server,
             notice,
+            has_rsync: desktop && crate::dependencies::available("rsync"),
             tx,
             rx,
             runtime,
@@ -948,6 +950,9 @@ impl App for Browser {
             } else {
                 let detail = if browsing && self.status.is_empty() {
                     match self.queue.backend {
+                        Backend::Rsync | Backend::Auto if !self.has_rsync => {
+                            crate::dependencies::RSYNC_HINT
+                        }
                         Backend::Sftp => {
                             "复制目录包含隐藏项 · 如两端共享存储，请先确认源与目标不重叠"
                         }

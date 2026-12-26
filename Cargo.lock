@@ -2016,7 +2016,7 @@ dependencies = [
 
 [[package]]
 name = "q-scp"
-version = "0.3.0-dev"
+version = "0.3.0-rc.1"
 dependencies = [
  "bytes",
  "chrono",

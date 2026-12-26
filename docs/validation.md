@@ -220,3 +220,7 @@ cargo test --locked --offline --bin q-scp benchmark -- --ignored --test-threads=
 ```
 
 完整回归 59 项通过，0 失败、0 跳过，其中主程序 56 项、CPUI 2 项、M0 提交语义 1 项。KWin 虚拟 Wayland 会话观察到窗口标题和首帧提交，按测试设置在 3 秒后超时退出。测试未连接外部生产服务器。
+
+## M6 · Linux 发布候选
+
+0.3.0-rc.1 的 Release 全量回归包含 62 项测试，全部通过。独立临时根目录的 pacman 安装、非 root 桌面安装、缺失依赖提示、安装后实际 SSH/SFTP 往返和卸载结果见[发布验证](release.md)。相关使用限制和后续工作见[问题清单](known-issues.md)。

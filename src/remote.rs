@@ -264,17 +264,6 @@ async fn list(sftp: &Sftp, req: &Request, output: &Output) -> Result<io::Result<
         .map_err(|_| Failure::Disconnected)
 }
 
-pub fn available() -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|d| {
-            d.join("ssh")
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-    })
-}
-
 #[cfg(test)]
 mod tests;
 

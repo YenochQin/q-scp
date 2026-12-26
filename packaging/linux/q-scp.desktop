@@ -1,0 +1,22 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=q-scp
+GenericName=Remote File Manager
+GenericName[zh_CN]=双栏远程文件管理器
+Comment=Browse and copy files over SSH with SFTP and optional rsync
+Comment[zh_CN]=通过 SSH 浏览和双向复制文件，支持 SFTP 和可选的 rsync
+Exec=q-scp
+Icon=q-scp
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=SSH;SFTP;rsync;SCP;
+Keywords[zh_CN]=SSH;SFTP;rsync;SCP;上传;下载;服务器;
+StartupNotify=false
+StartupWMClass=q-scp
+Actions=Demo;
+
+[Desktop Action Demo]
+Name=Open local demo
+Name[zh_CN]=打开本机演示
+Exec=q-scp --demo

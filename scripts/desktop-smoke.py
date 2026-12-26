@@ -1,0 +1,249 @@
+"""Private KWin/XWayland child of verify-release.py. Never attach to a user display."""
+import ctypes as c
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import struct
+import select
+import time
+
+
+def check(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def wait_for(predicate, label, seconds=8):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        result = predicate()
+        if result:
+            return result
+        time.sleep(.08)
+    raise RuntimeError(f"timeout: {label}")
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True, timeout=5, stderr=subprocess.STDOUT)
+
+
+binary = Path(os.environ["Q_SCP_BINARY"])
+entry = Path(os.environ["Q_SCP_DESKTOP"])
+runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+home = Path.home()
+check(runtime == Path(__file__).resolve().parent and runtime.name == "session"
+      and runtime.parent.name.startswith("q-scp-verify-") and home.parent == runtime.parent
+      and home.name == "Clean User" and os.environ["WAYLAND_DISPLAY"] == "wayland-0",
+      "this script only runs on the verification desktop")
+check(not (home / ".ssh").exists(), "unexpected pre-existing SSH configuration")
+os.environ["TMPDIR"] = str(runtime)
+
+
+def wayland_start():
+    # Native Wayland and deliberately missing tools. Verify the installed program
+    # survives the missing dependencies, publishes its app ID and draws a window.
+    empty = runtime / "empty"
+    empty.mkdir()
+    env = dict(os.environ, PATH=str(empty), WAYLAND_DEBUG="client")
+    env.pop("DISPLAY", None)
+    with tempfile.TemporaryFile() as trace:
+        process = subprocess.Popen([binary], env=env, stderr=trace)
+        try:
+            def rendered():
+                check(process.poll() is None, "Wayland window failed to start")
+                data = os.pread(trace.fileno(), 2**20, 0)
+                return b'set_app_id("q-scp")' in data and b'attach(wl_buffer' in data
+            wait_for(rendered, "Wayland app ID and buffer")
+            print("PASS native Wayland first frame with neither ssh nor rsync", flush=True)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=5)
+
+
+def ssh_fixture():
+    base = runtime / "ssh-test"
+    base.mkdir(mode=0o700)
+    for key in ["host", "client"]:
+        command("ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", base / key)
+    data = base / "remote"
+    data.mkdir()
+    (base / "sshd.conf").write_text(f"""HostKey {base}/host
+AuthorizedKeysFile {base}/client.pub
+StrictModes no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+DisableForwarding yes
+Subsystem sftp internal-sftp
+ForceCommand internal-sftp -d {data}
+""")
+    (base / "known").write_text("fixture " + (base / "host.pub").read_text())
+    (base / "client.conf").write_text(f"""Host fixture
+    ProxyCommand /usr/bin/sshd -i -e -oLogLevel=ERROR -f {base}/sshd.conf
+    IdentityFile {base}/client
+    IdentitiesOnly yes
+    IdentityAgent none
+    UserKnownHostsFile {base}/known
+    GlobalKnownHostsFile /dev/null
+Host *
+    BatchMode yes
+    StrictHostKeyChecking yes
+    ProxyCommand /usr/bin/false
+""")
+    # OpenSSH gets its home directory from passwd, so HOME alone is not enough.
+    # Supply only the test configuration and forbid any non-fixture destination.
+    wrapper = base / "ssh"
+    wrapper.write_text("""#!/usr/bin/python3
+import os, sys
+os.execv('/usr/bin/ssh', ['ssh', '-F', os.path.join(os.path.dirname(__file__), 'client.conf'), *sys.argv[1:]])
+""")
+    wrapper.chmod(0o700)
+    return base, data
+
+
+class Desktop:
+    def __init__(self):
+        self.x = c.CDLL("libX11.so.6")
+        self.xt = c.CDLL("libXtst.so.6")
+        self.x.XOpenDisplay.restype = c.c_void_p
+        self.display = c.c_void_p(self.x.XOpenDisplay(None))
+        check(self.display.value, "XWayland not available")
+        self.x.XDefaultRootWindow.restype = c.c_ulong
+        self.root = self.x.XDefaultRootWindow(self.display)
+
+    def locate(self):
+        root, parent, count = c.c_ulong(), c.c_ulong(), c.c_uint()
+        children = c.POINTER(c.c_ulong)()
+        self.x.XQueryTree(self.display, self.root, c.byref(root), c.byref(parent),
+                          c.byref(children), c.byref(count))
+        handles = [hex(children[i]) for i in range(count.value)]
+        self.x.XFree(children)
+        for handle in handles:
+            try:
+                props = command("xprop", "-id", handle, "WM_CLASS", "_NET_WM_PID")
+            except subprocess.CalledProcessError:
+                continue
+            match = re.search(r"_NET_WM_PID.*= (\d+)", props)
+            if '"q-scp"' in props and match:
+                self.pid = int(match.group(1))
+                if Path(f"/proc/{self.pid}/exe").resolve() == binary.resolve():
+                    self.window = int(handle, 16)
+                    return True
+        return False
+
+    def start(self):
+        subprocess.run(["gio", "launch", entry], check=True, timeout=5)
+        wait_for(self.locate, "installed application launched via desktop entry")
+        time.sleep(.4)
+        self.x.XSetInputFocus(self.display, self.window, 1, 0)
+        self.x.XSync(self.display, 0)
+
+    def click(self, x, y):
+        left, top, child = c.c_int(), c.c_int(), c.c_ulong()
+        self.x.XTranslateCoordinates(self.display, self.window, self.root, 0, 0,
+                                     c.byref(left), c.byref(top), c.byref(child))
+        self.xt.XTestFakeMotionEvent(self.display, -1, x + left.value, y + top.value, 0)
+        self.x.XSync(self.display, 0)
+        time.sleep(.08)
+        for down in (1, 0):
+            self.xt.XTestFakeButtonEvent(self.display, 1, down, 0)
+            self.x.XSync(self.display, 0)
+            time.sleep(.09)
+
+    def key(self, sym):
+        code = self.x.XKeysymToKeycode(self.display, self.x.XStringToKeysym(sym.encode()))
+        check(code != 0, sym)
+        for down in (1, 0):
+            self.xt.XTestFakeKeyEvent(self.display, code, down, 0)
+        self.x.XSync(self.display, 0)
+        time.sleep(.07)
+
+    def close(self):
+        class ClientMessage(c.Structure):
+            _fields_ = [("type", c.c_int), ("serial", c.c_ulong), ("send_event", c.c_int),
+                        ("display", c.c_void_p), ("window", c.c_ulong), ("message_type", c.c_ulong),
+                        ("format", c.c_int), ("data", c.c_long * 5), ("padding", c.c_long * 24)]
+        msg = ClientMessage(type=33, window=self.window, format=32)
+        msg.message_type = self.x.XInternAtom(self.display, b"WM_PROTOCOLS", 0)
+        msg.data[0] = self.x.XInternAtom(self.display, b"WM_DELETE_WINDOW", 0)
+        self.x.XSendEvent(self.display, self.window, 0, 0, c.byref(msg))
+        self.x.XSync(self.display, 0)
+        wait_for(lambda: not self.locate(), "orderly close")
+
+
+def main():
+    wayland_start()
+    # A dedicated, cookie-protected rootful server keeps test input inside this
+    # virtual session, independent of the compositor's remote desktop portal.
+    auth = runtime / "test.Xauthority"
+    auth.write_bytes(struct.pack("!H", 65535) + b"".join(
+        struct.pack("!H", len(s)) + s for s in (b"", b"", b"MIT-MAGIC-COOKIE-1", os.urandom(16))))
+    auth.chmod(0o600)
+    read, write = os.pipe()
+    server = subprocess.Popen(["Xwayland", "-displayfd", str(write), "-noreset", "-nolisten",
+                               "tcp", "-auth", auth, "-geometry", "1360x820", "-shm"],
+                              pass_fds=(write,))
+    os.close(write)
+    try:
+        check(select.select([read], [], [], 8)[0], "XWayland startup timed out")
+        number = os.read(read, 32).strip().decode()
+        check(number.isdigit(), "invalid XWayland display")
+        os.environ.update(DISPLAY=":" + number, XAUTHORITY=str(auth))
+        test_transfers()
+    finally:
+        os.close(read)
+        server.terminate()
+        server.wait(timeout=5)
+
+
+def test_transfers():
+    base, data = ssh_fixture()
+    os.environ.pop("WAYLAND_DISPLAY")
+    os.environ.pop("WAYLAND_SOCKET", None)
+    os.environ.update(XDG_SESSION_TYPE="x11", PATH=f"{base}:/usr/bin")
+    payload = home / "A-Payload"
+    (payload / "empty").mkdir(parents=True)
+    (payload / ".hidden").write_bytes(b"hidden")
+    contents = bytes(range(256)) * 1537
+    (payload / "中文 file.bin").write_bytes(contents)
+    (data / "result.txt").write_bytes(b"downloaded")
+    desktop = Desktop()
+    desktop.start()
+    print("PASS installed menu launcher, executable and X11 WM_CLASS", flush=True)
+    desktop.click(680, 108)
+    for char in "fixture":
+        desktop.key(char)
+    desktop.key("Return")
+    state = home / ".state/q-scp/navigation.json"
+    wait_for(lambda: state.exists() and b"fixture" in state.read_bytes(), "SFTP login")
+    time.sleep(.3)
+    desktop.click(90, 211)
+    desktop.key("F5")
+    uploaded = data / "A-Payload"
+    wait_for(lambda: (uploaded / "empty").is_dir() and (uploaded / ".hidden").is_file()
+             and (uploaded / "中文 file.bin").is_file(), "F5 directory upload")
+    check((uploaded / ".hidden").read_bytes() == b"hidden", "hidden file")
+    check(hashlib.sha256((uploaded / "中文 file.bin").read_bytes()).digest()
+          == hashlib.sha256(contents).digest(), "uploaded content")
+    time.sleep(.6)
+    desktop.click(680, 276)
+    desktop.key("F5")
+    wait_for(lambda: (home / "result.txt").exists(), "F5 file download")
+    check((home / "result.txt").read_bytes() == b"downloaded", "downloaded content")
+    check((payload / "中文 file.bin").read_bytes() == contents and (data / "result.txt").is_file(),
+          "source retention")
+    wait_for(lambda: not list(state.parent.glob("task-*.json")), "completed journal cleanup")
+    print("PASS installed binary, SSH alias, forced SFTP upload, download and SHA-256", flush=True)
+    desktop.close()
+    desktop.start()
+    time.sleep(.3)
+    desktop.close()
+    print("PASS desktop end-to-end", flush=True)
+
+
+if __name__ == "__main__":
+    main()

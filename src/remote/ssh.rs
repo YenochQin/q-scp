@@ -48,7 +48,7 @@ impl Failure {
         match self {
             Self::InvalidTarget => "请输入 SSH 别名或 用户@主机，端口留空或填 1–65535",
             Self::Config => "无法解析 SSH 配置，请检查别名及 OpenSSH 配置",
-            Self::Missing => "未找到 ssh，请安装 OpenSSH 客户端后重试",
+            Self::Missing => crate::dependencies::SSH_HINT,
             Self::UnknownKey => "主机尚未受信任。请独立核对指纹，登记到 known_hosts 后重试",
             Self::ChangedKey => "主机密钥已变化，已阻止连接。请联系管理员核对指纹",
             Self::Agent => "SSH Agent 不可用或签名失败，请检查 Agent 和已加载的公钥",

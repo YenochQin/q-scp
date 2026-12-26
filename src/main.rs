@@ -1,4 +1,5 @@
 mod completion;
+mod dependencies;
 mod directory;
 mod local;
 mod panel;
@@ -23,8 +24,47 @@ fn demo(dir: &Path) -> io::Result<[Root; 2]> {
     Root::pair(&left, &right)
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+const USAGE: &str = "用法  q-scp [--demo [本机目录 服务器模拟目录] | --check | --version | --help]
+  无参数     打开双栏文件管理器，手动连接 SSH
+  --demo     使用临时样例。指定两个独立目录时，实际复制会保留
+  --check    检查本机依赖和图形环境变量，不连接服务器
+  --version  显示版本";
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("q-scp · {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [flag] if flag == "--help" || flag == "-h" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [flag] if flag == "--version" || flag == "-V" => {
+            println!("q-scp {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        [flag] if flag == "--check" => {
+            return if dependencies::check() {
+                Ok(())
+            } else {
+                Err("远程功能需要 ssh".into())
+            };
+        }
+        [] => {}
+        [flag] | [flag, _, _] if flag == "--demo" => {}
+        _ => return Err(USAGE.into()),
+    }
+    if !dependencies::display_available() {
+        return Err(dependencies::DISPLAY_HINT.into());
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
@@ -47,16 +87,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "本机测试 · 更改将保留",
             handle,
         ),
-        _ => return Err("用法  q-scp [--demo [本机测试目录 服务器测试目录]]".into()),
+        _ => unreachable!(),
     };
     let options = cpui::Options::new("q-scp  ·  双栏文件管理器")
+        .app_id("q-scp")
+        .icon(cpui::Bitmap::from_png(include_bytes!(
+            "../packaging/linux/q-scp.png"
+        ))?)
         .themes(
             cpui::Theme::light().with_accent(cpui::Color::hex(0x126a74)),
             cpui::Theme::dark().with_accent(cpui::Color::hex(0x62d4cb)),
         )
         .size(1100, 680)
         .min_size(760, 460);
-    cpui::run(options, app)?;
+    cpui::run(options, app)
+        .map_err(|e| format!("无法打开窗口，请检查 Wayland/X11 会话、键盘库和系统字体。{e}"))?;
     Ok(())
 }
 

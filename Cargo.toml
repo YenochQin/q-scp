@@ -1,7 +1,8 @@
 [package]
 name = "q-scp"
-version = "0.3.0-dev"
+version = "0.3.0-rc.1"
 edition = "2024"
+description = "Dual-pane Linux file manager for SFTP and optional rsync over SSH"
 publish = false
 
 [dependencies]
@@ -16,6 +17,9 @@ tempfile = "3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 openssh-sftp-client = "0.15"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "io-util", "process", "time"] }
+
+[profile.release]
+strip = "symbols"
 
 [profile.dev]
 debug = 0
