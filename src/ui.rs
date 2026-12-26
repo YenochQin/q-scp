@@ -1,6 +1,9 @@
-use crate::local::{Kind, Listing, Root, display};
-use crate::panel::{Move, Panel, Request};
+use crate::directory::{Kind, Listing, display};
+use crate::local::Root;
+mod server;
+use crate::panel::{Endpoint, Move, Panel, Request};
 use cpui::{App, IconName, Key, Shortcut, TableColumn, Ui, Window};
+use server::{Phase, Server};
 use std::{
     io,
     path::PathBuf,
@@ -19,6 +22,7 @@ enum Event {
 
 pub struct Browser {
     panels: [Panel; 2],
+    server: Option<Server>,
     notice: &'static str,
     tx: SyncSender<Event>,
     rx: Receiver<Event>,
@@ -33,9 +37,31 @@ pub struct Browser {
 
 impl Browser {
     pub fn new(roots: [Root; 2], notice: &'static str, runtime: Handle) -> Self {
+        Self::init(roots.map(Panel::new), notice, runtime, None)
+    }
+
+    pub fn desktop(home: PathBuf, runtime: Handle) -> Self {
+        let panels = [
+            Panel::at(Endpoint::Desktop, home),
+            Panel::at(Endpoint::Disconnected, "/".into()),
+        ];
+        let mut server = Server::default();
+        if !crate::remote::available() {
+            server.phase = Phase::Offline(Some(crate::remote::Failure::Missing));
+        }
+        Self::init(panels, "SSH / SFTP · 只读浏览", runtime, Some(server))
+    }
+
+    fn init(
+        panels: [Panel; 2],
+        notice: &'static str,
+        runtime: Handle,
+        server: Option<Server>,
+    ) -> Self {
         let (tx, rx) = mpsc::sync_channel(8);
         Self {
-            panels: roots.map(Panel::new),
+            panels,
+            server,
             notice,
             tx,
             rx,
@@ -50,10 +76,16 @@ impl Browser {
     }
 
     fn load(&self, ui: &Ui<'_>, side: usize, request: Request) {
+        if matches!(request.endpoint, Endpoint::Remote(_)) {
+            if let Some(session) = self.server.as_ref().and_then(|s| s.session.as_ref()) {
+                session.load(request);
+            }
+            return;
+        }
         let tx = self.tx.clone();
         let wake = ui.waker();
         self.runtime.spawn_blocking(move || {
-            let result = request.root.list(&request.path, request.hidden);
+            let result = request.local_list();
             let _ = tx.send(Event::Listed(side, request, result));
             wake.wake();
         });
@@ -86,7 +118,7 @@ impl Browser {
     }
 
     fn copy(&mut self, ui: &Ui<'_>, source: usize) {
-        if self.copying {
+        if self.server.is_some() || self.copying {
             return;
         }
         let target = 1 - source;
@@ -162,6 +194,8 @@ fn file_table(ui: &mut Ui<'_>, p: &mut Panel, width: f32) -> cpui::TableResponse
                 let (icon, ink, suffix) = match entry.kind {
                     Kind::Directory => (IconName::Folder, color, "/"),
                     Kind::File => (IconName::File, ui.theme().foreground, ""),
+                    Kind::Link => (IconName::Link, ui.theme().muted, " [链接]"),
+                    Kind::Unknown => (IconName::File, ui.theme().muted, " [未知]"),
                     Kind::Unsupported => (IconName::Warning, ui.theme().danger, " [不支持]"),
                 };
                 ui.row().w_fill().gap(7).items_center().children(|ui| {
@@ -174,7 +208,11 @@ fn file_table(ui: &mut Ui<'_>, p: &mut Panel, width: f32) -> cpui::TableResponse
             });
             if columns.len() > 1 {
                 if entry.kind == Kind::File {
-                    row.text(format_args!("{} B", entry.size)).muted();
+                    if let Some(size) = entry.size {
+                        row.text(format_args!("{} B", size)).muted();
+                    } else {
+                        row.text("未知").muted();
+                    }
                 } else {
                     row.text("—").muted();
                 }
@@ -193,13 +231,17 @@ fn pane(
     let mut action = Action::default();
     let mut focus_table = focus;
     let color = ui.theme().accent;
+    let remote = matches!(p.endpoint, Endpoint::Remote(_));
     let title = if side == 0 {
         "本机"
+    } else if remote {
+        "服务器"
     } else {
         "服务器 · 本机模拟"
     };
     let edit = active && ui.shortcut_pressed(Shortcut::command('l'));
     let mut nav = None;
+    let address_blocked = p.loading && !remote;
     let mut hidden = p.hidden;
     ui.column().fill().gap(9).children(|ui| {
         ui.row().w_fill().gap(7).items_center().children(|ui| {
@@ -234,6 +276,17 @@ fn pane(
         });
         let blocked = p.loading || p.dirty();
         ui.row().gap(4).children(|ui| {
+            if remote
+                && ui
+                    .button("起始")
+                    .outline()
+                    .small()
+                    .tooltip("返回登录后的起始目录")
+                    .clicked()
+            {
+                p.revert();
+                nav = Some((p.home.clone(), Move::Visit));
+            }
             if ui
                 .button("←")
                 .outline()
@@ -280,16 +333,20 @@ fn pane(
                 .text_input(&mut p.address)
                 .w_fill()
                 .mono()
-                .disabled(p.loading)
+                .disabled(address_blocked)
                 .response();
-            if edit && !p.loading {
+            if edit && !address_blocked {
                 ui.focus(&addr);
                 ui.select_text(&addr, 0..p.address.len());
             }
             if addr.focused() {
                 action.focused = true;
             }
-            let go = ui.button("跳转").outline().disabled(p.loading).clicked();
+            let go = ui
+                .button("跳转")
+                .outline()
+                .disabled(address_blocked)
+                .clicked();
             if (addr.submitted() || go) && ui.input().preedit.is_empty() {
                 action.request = p.submit();
                 focus_table = action.request.is_some();
@@ -305,7 +362,7 @@ fn pane(
             action.focused = true;
         }
         if let Some(i) = table.activated()
-            && !blocked
+            && (!blocked || (!p.dirty() && p.listing.as_ref().is_some_and(|l| l.partial)))
             && let Some(entry) = p.listing.as_ref().and_then(|l| l.entries.get(i))
             && entry.kind == Kind::Directory
         {
@@ -347,7 +404,16 @@ fn pane(
             ui.focus(&response);
             action.focused = true;
         }
-        if p.loading {
+        if p.loading
+            && let Some(listing) = p.listing.as_ref().filter(|l| l.partial)
+        {
+            ui.text(format_args!(
+                "正在读取 · 全选仅含已加载的 {} 项",
+                listing.entries.len()
+            ))
+            .muted()
+            .text_sm();
+        } else if p.loading {
             ui.text("正在读取…").muted();
         } else if let Some(err) = &p.error {
             let danger = ui.theme().danger;
@@ -356,6 +422,8 @@ fn pane(
                 .truncate()
                 .text_color(danger)
                 .tooltip(err);
+        } else if p.listing.as_ref().is_some_and(|l| l.partial) {
+            ui.text("目录不完整，请刷新").muted();
         } else {
             ui.text(format_args!(
                 "共 {} 项  ·  已选 {} 项",
@@ -368,6 +436,14 @@ fn pane(
     action
 }
 
+impl Drop for Browser {
+    fn drop(&mut self) {
+        if let Some(server) = &mut self.server {
+            server.shutdown(&self.runtime);
+        }
+    }
+}
+
 impl App for Browser {
     fn close_requested(&mut self, _: Window) -> bool {
         if self.copying {
@@ -378,15 +454,32 @@ impl App for Browser {
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.drain(ui);
+        if let Some(server) = &mut self.server {
+            let was_online = server.phase == Phase::Online;
+            server.poll(&mut self.panels[1]);
+            if !was_online && server.phase == Phase::Online {
+                self.focus = Some(1);
+            }
+            if server.phase != Phase::Online {
+                self.active = 0;
+            }
+        }
+        let browsing = self.server.is_some();
+        let connected = self
+            .server
+            .as_ref()
+            .is_none_or(|s| s.phase == Phase::Online);
         let width = ui.window_size().0;
         let available = width - 152.;
         if !self.started {
             self.started = true;
             self.split = available / 2.;
             self.refresh(ui, 0);
-            self.refresh(ui, 1);
+            if !browsing {
+                self.refresh(ui, 1);
+            }
         }
-        if ui.take_key(Key::Tab) {
+        if connected && ui.input().preedit.is_empty() && ui.take_key(Key::Tab) {
             self.focus = Some(1 - self.active);
         }
         let focus = self.focus.take();
@@ -394,8 +487,9 @@ impl App for Browser {
         let mut pressed = None;
         let mut hovered = None;
         let mut actions = [Action::default(), Action::default()];
-        let enabled =
-            [0, 1].map(|i| !self.copying && self.panels[i].check(&self.panels[1 - i]).is_ok());
+        let enabled = [0, 1].map(|i| {
+            !browsing && !self.copying && self.panels[i].check(&self.panels[1 - i]).is_ok()
+        });
         let left_width = self.split.clamp(285., (available - 285.).max(285.));
         let [left, right] = &mut self.panels;
         let [a, b] = &mut actions;
@@ -408,9 +502,13 @@ impl App for Browser {
                 ui.heading("q-scp");
                 ui.text(self.notice).muted();
                 ui.spacer();
-                ui.text("Ctrl+L  路径      Tab  切换      F5  复制")
-                    .muted()
-                    .text_sm();
+                ui.text(if browsing {
+                    "Ctrl+L  路径      Tab  切换      Ctrl+R  刷新"
+                } else {
+                    "Ctrl+L  路径      Tab  切换      F5  复制"
+                })
+                .muted()
+                .text_sm();
             });
             ui.resizable(&mut self.split)
                 .min(285)
@@ -442,14 +540,25 @@ impl App for Browser {
                                     }
                                 }
                             });
-                        *b = pane(
-                            ui,
-                            right,
-                            1,
-                            active == 1,
-                            focus == Some(1),
-                            available - left_width,
-                        );
+                        *b = if let Some(server) = &mut self.server {
+                            server.draw(
+                                ui,
+                                right,
+                                active == 1,
+                                focus == Some(1),
+                                available - left_width,
+                                &self.runtime,
+                            )
+                        } else {
+                            pane(
+                                ui,
+                                right,
+                                1,
+                                active == 1,
+                                focus == Some(1),
+                                available - left_width,
+                            )
+                        };
                     });
                 });
             let side = hovered.unwrap_or({
@@ -464,9 +573,13 @@ impl App for Browser {
             } else {
                 (&*right, &*left)
             };
-            let hint = match source.hint(dest) {
-                Ok(path) => format!("{}  ·  {path}", direction(side)),
-                Err(reason) => format!("{}  ·  {reason}", direction(side)),
+            let hint = if let Some(server) = &self.server {
+                server.status(right)
+            } else {
+                match source.hint(dest) {
+                    Ok(path) => format!("{}  ·  {path}", direction(side)),
+                    Err(reason) => format!("{}  ·  {reason}", direction(side)),
+                }
             };
             ui.row()
                 .w_fill()
@@ -476,10 +589,15 @@ impl App for Browser {
                 .children(|ui| {
                     ui.text(&hint).w_fill().truncate().tooltip(&hint);
                 });
-            ui.text(&self.status)
+            let detail = if browsing {
+                "只读模式 · 远端文件传输尚未启用"
+            } else {
+                &self.status
+            };
+            ui.text(detail)
                 .w_fill()
                 .truncate()
-                .tooltip(&self.status)
+                .tooltip(detail)
                 .text_sm();
         });
         for (side, action) in actions.into_iter().enumerate() {

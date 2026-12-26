@@ -1,13 +1,8 @@
 //! A real SSH exchange over pipes. No listener, user config, agent, or host database.
+mod support;
 use futures_util::StreamExt;
 use openssh_sftp_client::Sftp;
-use std::{
-    error::Error,
-    fs,
-    os::unix::fs::PermissionsExt,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{error::Error, fs, process::Stdio, time::Duration};
 use tokio::{process::Command as AsyncCommand, time::timeout};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -25,64 +20,9 @@ async fn ssh_subsystem_and_commit_semantics() -> Result<()> {
 }
 
 async fn probe(restricted: bool, posix: bool) -> Result<()> {
-    let temp = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in("/tmp")?;
+    let temp = support::fixture(restricted, posix)?;
     let dir = temp.path();
-    for name in ["host", "client"] {
-        assert!(
-            Command::new("ssh-keygen")
-                .current_dir(dir)
-                .args(["-q", "-N", "", "-t", "ed25519", "-f", name])
-                .status()?
-                .success()
-        );
-    }
     let root = dir.join("data");
-    fs::create_dir(&root)?;
-    let d = dir.display();
-    let service = format!(
-        "internal-sftp -d {d}/data {}",
-        if posix { "" } else { "-P posix-rename" }
-    );
-    let force = if restricted {
-        format!("ForceCommand {service}")
-    } else {
-        String::new()
-    };
-    fs::write(
-        dir.join("server.conf"),
-        format!(
-            "HostKey {d}/host
-AuthorizedKeysFile {d}/client.pub
-# The private temporary directory is under world-writable /tmp.
-StrictModes no
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-UsePAM no
-DisableForwarding yes
-Subsystem sftp {service}
-{force}
-"
-        ),
-    )?;
-    fs::write(
-        dir.join("known"),
-        format!("fixture {}", fs::read_to_string(dir.join("host.pub"))?),
-    )?;
-    fs::write(
-        dir.join("client.conf"),
-        format!(
-            "Host fixture
-    ProxyCommand /usr/bin/sshd -i -e -f {d}/server.conf
-    IdentityFile {d}/client
-    IdentitiesOnly yes
-    IdentityAgent none
-    UserKnownHostsFile {d}/known
-    GlobalKnownHostsFile /dev/null
-"
-        ),
-    )?;
     let mut child = AsyncCommand::new("ssh")
         .arg("-F")
         .arg(dir.join("client.conf"))

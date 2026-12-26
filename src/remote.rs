@@ -1,0 +1,233 @@
+//! One task owns one SSH child. Each new connection gets fresh channels.
+mod ssh;
+use crate::{
+    directory::{Entry, Kind, Listing},
+    panel::Request,
+};
+use cpui::Waker;
+use futures_util::StreamExt;
+use openssh_sftp_client::{Error, Sftp, error::SftpErrorKind};
+pub use ssh::{Failure, Identity, Target};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tokio::{
+    runtime::Handle,
+    sync::{mpsc, watch},
+    task::JoinHandle,
+    time::timeout,
+};
+
+pub enum Event {
+    Resolved(Identity),
+    Connected(PathBuf),
+    Listed(Request, io::Result<Listing>),
+    Closed(Failure),
+}
+
+pub struct Session {
+    requests: watch::Sender<Option<Request>>,
+    pub events: mpsc::Receiver<Event>,
+    pub task: JoinHandle<()>,
+}
+
+struct Output {
+    tx: mpsc::Sender<Event>,
+    wake: Waker,
+}
+
+impl Output {
+    async fn send(&self, event: Event) {
+        if self.tx.send(event).await.is_ok() {
+            self.wake.wake();
+        }
+    }
+}
+
+impl Session {
+    pub fn start(runtime: &Handle, target: Target, wake: Waker) -> Self {
+        let (requests, reader) = watch::channel(None);
+        let (tx, events) = mpsc::channel(4);
+        let output = Output { tx, wake };
+        let task = runtime.spawn(async move {
+            if let Err(reason) = run(target, reader, &output).await {
+                output.send(Event::Closed(reason)).await;
+            }
+        });
+        Self {
+            requests,
+            events,
+            task,
+        }
+    }
+
+    pub fn load(&self, request: Request) {
+        self.requests.send_replace(Some(request));
+    }
+}
+
+type Requests = watch::Receiver<Option<Request>>;
+async fn run(target: Target, mut requests: Requests, output: &Output) -> Result<(), Failure> {
+    let config = tokio::select! {
+        result=target.resolve()=>result?,
+        _=requests.changed()=>return Ok(()),
+    };
+    output.send(Event::Resolved(config.identity.clone())).await;
+    let mut child = target
+        .command(false)
+        .spawn()
+        .map_err(|_| Failure::Missing)?;
+    let diagnostics = tokio::spawn(ssh::diagnose(child.stderr.take().unwrap(), config));
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let handshake = async move {
+        let sftp = Sftp::new(stdin, stdout, Default::default())
+            .await
+            .map_err(|_| Failure::Subsystem)?;
+        let home = sftp
+            .fs()
+            .canonicalize(".")
+            .await
+            .map_err(|_| Failure::Subsystem)?;
+        if !home.is_absolute() || home.as_os_str().as_encoded_bytes().contains(&0) {
+            return Err(Failure::Subsystem);
+        }
+        Ok((sftp, home))
+    };
+    let result = async {
+        let (sftp, home) = tokio::select! {
+            r=timeout(Duration::from_secs(25),handshake)=>r.map_err(|_|Failure::Timeout)??,
+            _=requests.changed()=>return Ok(()),
+        };
+        output.send(Event::Connected(home)).await;
+        tokio::select! {
+            _=child.wait()=>Err(Failure::Disconnected),
+            result=browse(&sftp,&mut requests,output)=>result,
+        }
+    }
+    .await;
+
+    // Dropping the SFTP stream normally closes stdin. Bound shutdown if ssh is stuck.
+    if timeout(Duration::from_millis(500), child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.kill().await;
+    }
+    let diagnostic = timeout(Duration::from_secs(1), diagnostics)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+    result.map_err(|fallback| diagnostic.unwrap_or(fallback))
+}
+
+async fn browse(sftp: &Sftp, requests: &mut Requests, output: &Output) -> Result<(), Failure> {
+    while requests.changed().await.is_ok() {
+        loop {
+            let Some(req) = requests.borrow_and_update().clone() else {
+                return Ok(());
+            };
+            // Superseded reads have no side effects. The library closes the dropped directory handle.
+            let result = tokio::select! {
+                update=requests.changed()=>{
+                    if update.is_err(){return Ok(());}
+                    continue;
+                },
+                r=timeout(Duration::from_secs(45),list(sftp,&req,output))=>r.map_err(|_|Failure::Timeout)??,
+            };
+            output.send(Event::Listed(req, result)).await;
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn child_name(path: &Path) -> io::Result<bool> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    match bytes {
+        b"." | b".." => Ok(false),
+        b"" => Err(io::Error::other("服务端返回空文件名")),
+        _ if bytes.contains(&b'/') || bytes.contains(&0) => {
+            Err(io::Error::other("服务端返回非法子路径"))
+        }
+        _ => Ok(true),
+    }
+}
+
+fn directory_error(err: Error) -> Result<io::Error, Failure> {
+    let Error::SftpError(kind, _) = err else {
+        return Err(Failure::Disconnected);
+    };
+    Ok(io::Error::other(match kind {
+        SftpErrorKind::NoSuchFile => "远端目录不存在",
+        SftpErrorKind::PermDenied => "无权读取远端目录",
+        _ => "无法读取远端目录，请检查路径或权限",
+    }))
+}
+
+async fn list(sftp: &Sftp, req: &Request, output: &Output) -> Result<io::Result<Listing>, Failure> {
+    let dir = match sftp.fs().open_dir(&req.path).await {
+        Ok(dir) => dir,
+        Err(e) => return Ok(Err(directory_error(e)?)),
+    };
+    let mut stream = std::pin::pin!(dir.read_dir());
+    let mut entries = Vec::new();
+    while let Some(item) = stream.next().await {
+        let item = match item {
+            Ok(item) => item,
+            Err(e) => return Ok(Err(directory_error(e)?)),
+        };
+        let path = item.filename();
+        match child_name(path) {
+            Ok(false) => continue,
+            Err(e) => return Ok(Err(e)),
+            Ok(true) => {}
+        }
+        let name = path.as_os_str();
+        if !req.hidden && name.as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let attr = item.metadata();
+        let kind = match attr.file_type() {
+            Some(t) if t.is_dir() => Kind::Directory,
+            Some(t) if t.is_file() => Kind::File,
+            Some(t) if t.is_symlink() => Kind::Link,
+            Some(_) => Kind::Unsupported,
+            None => Kind::Unknown,
+        };
+        entries.push(Entry::remote(
+            name.to_owned(),
+            kind,
+            attr.len(),
+            attr.modified().map(|m| m.into_raw()),
+        ));
+        // One bounded preview, then a complete sorted list. Never clone the entire tree.
+        if entries.len() == 64 {
+            let mut preview = Listing::new(req.path.clone(), entries.clone(), None);
+            preview.partial = true;
+            output.send(Event::Listed(req.clone(), Ok(preview))).await;
+        }
+    }
+    let path = req.path.clone();
+    tokio::task::spawn_blocking(move || Listing::new(path, entries, None))
+        .await
+        .map(Ok)
+        .map_err(|_| Failure::Disconnected)
+}
+
+pub fn available() -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|d| {
+            d.join("ssh")
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests;

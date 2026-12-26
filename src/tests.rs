@@ -6,7 +6,7 @@ use std::{
 };
 
 fn finish(p: &mut Panel, req: Request) {
-    let result = req.root.list(&req.path, req.hidden);
+    let result = req.local_list();
     p.complete(req, result);
 }
 
@@ -60,7 +60,7 @@ fn raw_names_survive_refresh_and_copy() {
         fs::read(dir.path().join("服务器").join(raw)).unwrap(),
         b"raw"
     );
-    assert_eq!(local::display(&batch.entries[0].name), "- *?'\\n\\xff");
+    assert_eq!(directory::display(&batch.entries[0].name), "- *?'\\n\\xff");
 }
 
 #[test]

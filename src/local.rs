@@ -1,111 +1,25 @@
-//! Isolated Linux directories for M1. UI paths are absolute within one root.
+//! Native browsing and isolated demo copies use different directory capabilities.
+use crate::directory::{Entry, Identity, Kind, Listing, display};
 use rustix::fs::{self as sys, Mode, OFlags, RenameFlags, ResolveFlags};
 use std::{
-    ffi::{OsStr, OsString},
-    fs::{self, File, Metadata},
+    fs::{self, File},
     io::{self, Error, ErrorKind},
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     },
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
 #[derive(Clone, Debug)]
 pub struct Root(Arc<File>);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Directory,
-    File,
-    Unsupported,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Identity(u64, u64);
-
-impl From<&Metadata> for Identity {
-    fn from(m: &Metadata) -> Self {
-        Self(m.dev(), m.ino())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    pub name: OsString,
-    pub kind: Kind,
-    pub size: u64,
-    modified: (i64, i64),
-    id: Identity,
-}
-
-impl Entry {
-    fn new(name: OsString, m: &Metadata) -> Self {
-        let kind = if m.is_dir() {
-            Kind::Directory
-        } else if m.is_file() {
-            Kind::File
-        } else {
-            Kind::Unsupported
-        };
-        Self {
-            name,
-            kind,
-            size: m.len(),
-            modified: (m.mtime(), m.mtime_nsec()),
-            id: m.into(),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Location {
     root: Root,
     pub path: PathBuf,
     id: Identity,
-}
-
-#[derive(Debug)]
-pub struct Listing {
-    pub location: Location,
-    pub entries: Vec<Entry>,
-}
-
-pub fn display(name: &OsStr) -> String {
-    let mut out = String::new();
-    for chunk in name.as_encoded_bytes().utf8_chunks() {
-        for c in chunk.valid().chars() {
-            if c.is_control() || c == '\\' {
-                out.extend(c.escape_default());
-            } else {
-                out.push(c);
-            }
-        }
-        for b in chunk.invalid() {
-            out.push_str(&format!("\\x{b:02x}"));
-        }
-    }
-    out
-}
-
-pub fn resolve(base: &Path, input: &str) -> io::Result<PathBuf> {
-    if input.is_empty() {
-        return Err(Error::other("请输入路径"));
-    }
-    let mut path = base.to_path_buf();
-    for part in Path::new(input).components() {
-        match part {
-            Component::RootDir => path = "/".into(),
-            Component::Normal(name) => path.push(name),
-            Component::ParentDir => {
-                path.pop();
-            }
-            Component::CurDir => (),
-            Component::Prefix(_) => return Err(Error::other("路径无效")),
-        }
-    }
-    Ok(path)
 }
 
 fn proc_path(file: &File) -> PathBuf {
@@ -176,19 +90,29 @@ impl Root {
             path: path.to_owned(),
             id: (&dir.metadata()?).into(),
         };
-        let mut entries = Vec::new();
-        for item in fs::read_dir(proc_path(&dir))? {
-            let item = item?;
-            let name = item.file_name();
-            if hidden || !name.as_encoded_bytes().starts_with(b".") {
-                entries.push(Entry::new(name, &item.metadata()?));
-            }
-        }
-        entries.sort_unstable_by(|a, b| {
-            (a.kind != Kind::Directory, &a.name).cmp(&(b.kind != Kind::Directory, &b.name))
-        });
-        Ok(Listing { location, entries })
+        read_entries(path, &proc_path(&dir), hidden, Some(location))
     }
+}
+
+pub fn desktop(path: &Path, hidden: bool) -> io::Result<Listing> {
+    read_entries(path, path, hidden, None)
+}
+
+fn read_entries(
+    path: &Path,
+    directory: &Path,
+    hidden: bool,
+    location: Option<Location>,
+) -> io::Result<Listing> {
+    let mut entries = Vec::new();
+    for item in fs::read_dir(directory)? {
+        let item = item?;
+        let name = item.file_name();
+        if hidden || !name.as_encoded_bytes().starts_with(b".") {
+            entries.push(Entry::new(name, &item.metadata()?));
+        }
+    }
+    Ok(Listing::new(path.to_owned(), entries, location))
 }
 
 impl Location {
@@ -264,7 +188,7 @@ fn copy_item(parent: &File, entry: &Entry, target: &Path, depth: usize) -> io::R
             .write(true)
             .mode(0o600)
             .open(target)?;
-        if io::copy(&mut source, &mut out)? != entry.size {
+        if Some(io::copy(&mut source, &mut out)?) != entry.size {
             return Err(Error::other("源长度已变动"));
         }
         out.sync_all()?;

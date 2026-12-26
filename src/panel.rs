@@ -1,4 +1,5 @@
-use crate::local::{Batch, Kind, Listing, Root, display, resolve};
+use crate::directory::{Kind, Listing, display, resolve};
+use crate::local::{self, Batch, Root};
 use std::{
     collections::{BTreeSet, HashSet},
     io,
@@ -13,16 +14,39 @@ pub enum Move {
     Refresh,
 }
 
+#[derive(Clone)]
+pub enum Endpoint {
+    Demo(Root),
+    Desktop,
+    Remote(u64),
+    Disconnected,
+}
+
+#[derive(Clone)]
 pub struct Request {
     pub sequence: u64,
-    pub root: Root,
+    pub endpoint: Endpoint,
     pub path: PathBuf,
     pub hidden: bool,
     movement: Move,
+    editor: String,
+}
+
+impl Request {
+    pub fn local_list(&self) -> io::Result<Listing> {
+        match &self.endpoint {
+            Endpoint::Demo(root) => root.list(&self.path, self.hidden),
+            Endpoint::Desktop => local::desktop(&self.path, self.hidden),
+            Endpoint::Remote(_) | Endpoint::Disconnected => {
+                Err(io::Error::other("远端路径不能用于本机目录请求"))
+            }
+        }
+    }
 }
 
 pub struct Panel {
-    root: Root,
+    pub endpoint: Endpoint,
+    pub home: PathBuf,
     pub listing: Option<Listing>,
     pub selected: BTreeSet<usize>,
     pub cursor: Option<usize>,
@@ -35,14 +59,26 @@ pub struct Panel {
     sequence: u64,
 }
 
+pub fn address_for(path: &Path) -> String {
+    match path.to_str() {
+        Some(s) if !s.contains(char::is_control) => s.to_owned(),
+        _ => display(path.as_os_str()),
+    }
+}
+
 impl Panel {
     pub fn new(root: Root) -> Self {
+        Self::at(Endpoint::Demo(root), "/".into())
+    }
+
+    pub fn at(endpoint: Endpoint, home: PathBuf) -> Self {
         Self {
-            root,
+            endpoint,
+            address: address_for(&home),
+            home,
             listing: None,
             selected: BTreeSet::new(),
             cursor: None,
-            address: "/".into(),
             error: None,
             hidden: false,
             loading: false,
@@ -53,31 +89,26 @@ impl Panel {
     }
 
     pub fn path(&self) -> &Path {
-        self.listing
-            .as_ref()
-            .map_or(Path::new("/"), |l| &l.location.path)
-    }
-
-    fn original_address(&self) -> String {
-        let path = self.path();
-        match path.to_str() {
-            Some(s) if !s.contains(char::is_control) => s.to_owned(),
-            _ => display(path.as_os_str()),
-        }
+        self.listing.as_ref().map_or(&self.home, |l| &l.path)
     }
 
     pub fn dirty(&self) -> bool {
-        self.address != self.original_address()
+        self.address != address_for(self.path())
     }
     pub fn revert(&mut self) {
-        self.address = self.original_address();
+        self.address = address_for(self.path());
         self.error = None;
     }
 
     pub fn submit(&mut self) -> Option<Request> {
         // Do not interpret escaped editor placeholders as filesystem names.
         let path = if self.dirty() {
-            match resolve(self.path(), &self.address) {
+            let (base, input) = match self.address.as_str() {
+                "~" | "~/" => (self.home.as_path(), "."),
+                s if s.starts_with("~/") => (self.home.as_path(), s[2..].trim_start_matches('/')),
+                s => (self.path(), s),
+            };
+            match resolve(base, input) {
                 Ok(path) => path,
                 Err(e) => {
                     self.error = Some(e.to_string());
@@ -96,15 +127,31 @@ impl Panel {
         self.error = None;
         Request {
             sequence: self.sequence,
-            root: self.root.clone(),
+            endpoint: self.endpoint.clone(),
             path,
             hidden,
             movement,
+            editor: self.address.clone(),
         }
     }
 
     pub fn complete(&mut self, req: Request, result: io::Result<Listing>) {
-        if req.sequence != self.sequence {
+        if req.sequence != self.sequence
+            || !match (&self.endpoint, &req.endpoint) {
+                (Endpoint::Remote(a), Endpoint::Remote(b)) => a == b,
+                (Endpoint::Demo(_), Endpoint::Demo(_)) | (Endpoint::Desktop, Endpoint::Desktop) => {
+                    true
+                }
+                _ => false,
+            }
+        {
+            return;
+        }
+        // A partial refresh must not discard a selection outside the first page.
+        if result.as_ref().is_ok_and(|l| l.partial)
+            && self.listing.is_some()
+            && self.path() == req.path
+        {
             return;
         }
         self.loading = false;
@@ -116,6 +163,11 @@ impl Panel {
             }
         };
         let old = self.path().to_owned();
+        if listing.path != req.path {
+            self.error = Some("目录响应路径不匹配".into());
+            return;
+        }
+        let edited_since_submit = self.address != req.editor;
         if self.listing.is_some() && old != req.path {
             match req.movement {
                 Move::Back => {
@@ -154,12 +206,19 @@ impl Panel {
             });
         }
         self.hidden = req.hidden;
+        self.loading = listing.partial;
         self.listing = Some(listing);
-        self.revert();
+        if !edited_since_submit {
+            self.revert();
+        }
     }
 
     pub fn ready(&self) -> bool {
-        self.listing.is_some() && !self.loading && !self.dirty() && self.error.is_none()
+        !matches!(self.endpoint, Endpoint::Disconnected)
+            && self.listing.as_ref().is_some_and(|l| !l.partial)
+            && !self.loading
+            && !self.dirty()
+            && self.error.is_none()
     }
 
     pub fn check(&self, other: &Self) -> Result<(), &'static str> {
@@ -204,8 +263,14 @@ impl Panel {
         self.check(other)?;
         let source = self.listing.as_ref().unwrap();
         Ok(Batch {
-            source: source.location.clone(),
-            destination: other.listing.as_ref().unwrap().location.clone(),
+            source: source.location.clone().ok_or("当前仅支持浏览")?,
+            destination: other
+                .listing
+                .as_ref()
+                .unwrap()
+                .location
+                .clone()
+                .ok_or("当前仅支持浏览")?,
             entries: self
                 .selected
                 .iter()
