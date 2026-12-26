@@ -33,11 +33,10 @@ jobs:
         if: success() || failure()
         timeout-minutes: 5
         run: python3 scripts/test-macos-filesystem.py
-      - name: Verify ARM64 release binary
+      - name: Verify ARM64 app, native menu and desktop launch
         if: success() || failure()
         run: |
-          cargo build --locked --release --target aarch64-apple-darwin --bin q-scp
-          lipo -verify_arch arm64 target/aarch64-apple-darwin/release/q-scp
+          python3 packaging/macos/build.py --smoke
           target/aarch64-apple-darwin/release/q-scp --check
   windows-x64:
     runs-on: windows-2025
@@ -53,5 +52,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --check
+      - run: python3 packaging/macos/test_bundle.py
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --all-targets

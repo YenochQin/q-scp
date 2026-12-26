@@ -404,7 +404,7 @@ impl Hosts {
                         ui,
                         "界面字体（重启生效）",
                         font,
-                        "Noto Sans / Noto Sans CJK SC",
+                        &crate::platform::desktop::fonts().join(" / "),
                     );
                     ui.text("输入已安装的字体族名，留空恢复默认非衬线字体。")
                         .w_fill()

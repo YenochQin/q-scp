@@ -262,3 +262,40 @@ Windows 11 x64 沿用独立的目录和文件身份接口。保留设备名、�
 - 临时 HOME 和独立 KWin 会话内通过无 ssh 首帧、桌面启动项、别名勾选导入、本机和远端默认目录、强制 SFTP 双向复制与 SHA-256 比对。未使用个人服务器。
 - 使用 `cargo rustc` 的 dev 和 test 配置输出主程序和测试的目标文件。`file` 均识别为 Mach-O 64-bit arm64，`llvm-nm` 确认测试包含挂载和卸载两个用例。链接阶段缺少 `xcrun`、macOS SDK、AppKit 和 Foundation，未产生可执行 Mac 程序。Windows 仅跨目标检查。
 - [Apple Silicon 工作流](../.github/workflows/platforms.yml)增加 Release 构建和架构检查。[APFS 测试脚本](../scripts/test-macos-filesystem.py)依次建立临时 APFS 和区分大小写的 APFS 稀疏映像，在卷上执行测试、卸载后重新检查任务身份。脚本通过 Python 语法检查，工作流通过 YAML 解析。当前仓库无远程地址，未运行托管任务。原生复核命令见[开发计划第 13.5 节](../DEVELOPMENT_PLAN.md#135-构建回归与分发)。
+
+<a id="m9"></a>
+
+## M9 · macOS ARM64 桌面交互
+
+基线为 `eba00ed`。本次提交包含共享桌面命令、AppKit 菜单、开发包脚本和测试。**Apple Silicon 原生链接、Finder 双击及硬件交互尚未验收。** 版本仍为 0.3.0-rc.3，没有发布新的安装包。
+
+### 已完成的检查
+
+| 范围 | 实测结果 |
+|---|---|
+| Linux x86_64 | 两次 `cargo test --release --locked --offline --all-targets -- --include-ignored` 各 85 项通过，0 失败、0 跳过。主程序 80 项、CLI 2 项、CPUI 2 项和 SFTP 集成 1 项 |
+| 桌面端到端 | 临时 HOME、独立 KWin 和测试 OpenSSH 环境通过 Wayland 首帧、菜单启动、X11 窗口识别、选择性导入别名、默认目录、强制 SFTP 上传下载和 SHA-256 一致性检查 |
+| CPUI 离屏交互 | 通过预编辑期间的 Tab、Enter、F5、Esc 保护，中文路径提交，文本与列表全选隔离，菜单键盘导航和显式上传。验证 2 倍缩放下的多选拖放、精细滚动、1 / 1.25 / 2 倍切换后保留首行和选区，以及跨屏拖动失效后重新投放 |
+| 连接与退出 | 在隔离 SSH 服务制造同名冲突，触发关闭连接页。任务保持可处理，原内容保留，任务结束后回主页，未进入应用退出流程。窗口退出和任务取消沿用原回归 |
+| 三平台静态检查 | Rust 格式检查通过。Linux、`aarch64-apple-darwin`、`x86_64-pc-windows-msvc` 的全目标类型检查及 Clippy 通过，警告按错误处理。Windows 未运行原生桌面 |
+| 应用包及 ARM64 代码生成 | `python3 packaging/macos/test_bundle.py` 用临时测试载荷验证包目录、可执行权限、图标容器、Info.plist 和重复构建隔离。主程序、测试、启动探针均生成 Mach-O 64-bit arm64 目标文件。Linux 主机缺少 xcrun、macOS SDK、AppKit 和 Foundation，三者均未完成链接 |
+
+### Apple Silicon 复核
+
+在有桌面会话的 Apple Silicon Mac 上使用 Rust、Python 3.11 以上及 Xcode 命令行工具。在仓库根目录执行以下 fish 命令。
+
+```fish
+env MACOSX_DEPLOYMENT_TARGET=13.0 cargo test --locked --target aarch64-apple-darwin --all-targets
+python3 packaging/macos/build.py --smoke
+```
+
+[构建脚本](../packaging/macos/build.py)记录系统、SDK、Rust 和依赖版本。检查 Mach-O 架构、最低部署版本 13.0 和应用包元数据，在 `target/macos/` 的独立目录生成 `q-scp.app`，使用 ad hoc 签名并验证。最低部署版本仍需实际系统测试。脚本不安装到应用程序目录。
+
+[启动探针](../examples/macos_smoke.rs)分别直接执行程序及通过 `open` 调用 Launch Services。两次均使用临时演示目录，检查原生菜单安装、CPUI 绘制、进程路径、ARM64 架构和正常退出。[工作流](../.github/workflows/platforms.yml)已接入这些步骤，本地仓库没有远程地址，本次只解析了工作流，未运行托管任务。
+
+| 待验收项目 | 实机操作与判据 |
+|---|---|
+| T18 | 在 Finder 双击构建脚本输出的应用。核对应用名称、图标、主窗口、中文字体和活动监视器的 Apple 进程类型。保留两个自动启动场景的日志，单独记录 Finder 结果 |
+| T01、T22 | 调整窗口和分栏宽度，切换 Retina 与外接屏。确认选区、首个可见文件和焦点保持，拖动途中切换显示器后拒绝旧投放。检查默认中文回退和自定义字体重启生效 |
+| T05、T22 | 在一栏多选后，在另一栏用 ⌘L、⌘V 粘贴十层路径，使用中文输入法选词。确认候选提交不提前跳转，编辑期间 F5 不复制。验证菜单、方向按钮和空白、目录、文件、同侧投放 |
+| T15、T22 | 在大目录中用触控板低速和惯性滚动，检查 ⌘ 点选和 Shift 范围选择。传输过程中检查任务面板和冲突提示。⌘W 仅处理当前连接，空闲时关闭窗口后从 Dock 恢复，⌘Q 进入应用退出流程。真实 Mac SFTP 组合随 M10 再验 |

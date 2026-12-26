@@ -2,7 +2,7 @@
 
 **Rust + CPUI · 双栏远程文件管理器 · 三平台统一 SFTP**
 
-本文用于开发、评审和验收。M0–M6 为 Linux 开发基线，实际实现和测试范围见[验证记录](docs/validation.md)与[发布报告](docs/release.md)。M7 已接入三平台接口，M8 已实现 macOS 本机文件系统适配。Apple Silicon 原生窗口、链接和 APFS 验收待完成。M9–M12 为 macOS ARM64 后续阶段，Windows 11 x64 的范围见第 14 节。未实测的交互参数、版本安排和性能目标仍为建议值。
+本文用于开发、评审和验收。M0–M6 为 Linux 开发基线，实际实现和测试范围见[验证记录](docs/validation.md)与[发布报告](docs/release.md)。M7 已接入三平台接口，M8 已实现 macOS 本机文件系统适配，M9 已接入桌面交互和开发用应用包。Apple Silicon 原生链接、APFS 和桌面验收待完成。M10–M12 为 macOS ARM64 后续阶段，Windows 11 x64 的范围见第 14 节。未实测的交互参数、版本安排和性能目标仍为建议值。
 
 ## 1. 产品目标与范围
 
@@ -296,6 +296,8 @@ M7 以 `129cbba` 的 Linux 版为回归基线。Linux、macOS ARM64 和 Windows 
 
 M8 在 `49c20f9` 基础上完成隔离根目录、句柄相对复制与回滚、私有配置迁移、目标名称校验和恢复前的本机身份检查。Linux 回归通过，macOS ARM64 主程序与测试均已生成 Mach-O 目标文件。**原生链接和 T19–T21 的 Mac 本机部分仍待 Apple Silicon 验收。** 详见 [M8 记录](docs/validation.md#m8)。
 
+M9 在 `eba00ed` 基础上接入 AppKit 菜单、快捷键、关闭和恢复窗口、平台字体、中文组合输入与跨屏拖放保护。已加入最小 `.app` 构建和启动验证。**T18、T22 以及 T01、T05、T15 的 Mac 原生交互部分仍待验收。** 详见 [M9 记录](docs/validation.md#m9)。
+
 | 阶段 | 工作内容 | 退出条件 | 估算人日 |
 |---|---|---|---:|
 | M7 平台接口与构建验证 | 固定 Linux 回归基线，抽取本机目录、文件提交、环境与路径接口，建立 Apple Silicon 构建任务 | Linux 全量回归通过。Mac 上独立的 CPUI 最小窗口可启动，记录主程序的编译阻塞项 | 1–2 |
@@ -407,7 +409,7 @@ M8 在 `49c20f9` 基础上完成隔离根目录、句柄相对复制与回滚、
 
 ### 13.4 桌面、认证与 SFTP
 
-- **桌面交互**　建议使用 ⌘L、⌘A、⌘R、⌘⇧. 分别编辑路径、全选、刷新和切换隐藏项。保留方向按钮和 F5，提供菜单入口。⌘W 关闭当前连接页时沿用活动任务处理规则，⌘Q 进入应用退出流程。验证系统非衬线字体、中文回退和用户自选字体。
+- **桌面交互**　⌘L、⌘A、⌘R、⌘⇧. 分别编辑路径、在焦点控件中全选、刷新和切换隐藏项。保留方向按钮和 F5。原生“文件”菜单提供导航、上传、下载和连接页操作。⌘W 关闭当前连接页时沿用活动任务处理规则。空闲时关闭主窗口后可从 Dock 恢复，⌘Q 进入应用退出流程。Mac 首选 SF Pro 和苹方，用户指定的字体优先。跨屏后按逻辑坐标重新定位列表，几何信息变化时拒绝沿用旧拖放目标。
 - **连接与导航**　继续由系统 OpenSSH 解析 `~/.ssh/config`，只导入用户勾选的别名。保留严格主机校验、非交互认证和 SFTP 子系统直连。分别测试 Finder 与终端中的 Agent 可用性。本机启动时优先使用指定目录，其次恢复最近目录，首次启动使用主目录。远端登录后按单台配置、全局远端默认目录、最近路径、登录目录的顺序选择起始位置。已指定的路径加载失败时等待用户处理。
 - **SFTP 兼容性**　按 T24 验证 Finder 与终端启动时的系统 SSH 发现、连接和文件往返。按第 11.2 节测量延迟与吞吐，不引入其他传输工具。
 
@@ -422,15 +424,16 @@ env MACOSX_DEPLOYMENT_TARGET=13.0 cargo test --locked --target aarch64-apple-dar
 env MACOSX_DEPLOYMENT_TARGET=13.0 python3 scripts/test-macos-filesystem.py
 env MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release --target aarch64-apple-darwin
 file target/aarch64-apple-darwin/release/q-scp
+python3 packaging/macos/build.py --smoke
 ```
 
 默认测试以外，显式执行真实 SSH/SFTP、故障注入和桌面交互测试。每次修改共享代码时重跑 Linux 全量回归。两端分别记录通过、失败、跳过和未覆盖场景，保留目录清单、文件摘要、链接文本及任务结果。M10 前不宣称 Mac 可用于实际传输。
 
-在 `packaging/macos/` 下维护应用包元数据、图标和打包流程。内部试用先交付 `q-scp.app`，随后验证 `.dmg` 安装。面向外部用户分发前，按 Apple 的 [Developer ID](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) 和[公证流程](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)完成签名、公证、票据附加与 Gatekeeper 检查。签名凭据不进入仓库。未授权覆盖、路径漂移、恢复误写、隐藏失败或误报成功均阻止发布。
+M9 的 [开发包脚本](packaging/macos/build.py)使用本机临时签名，自动测试直接执行和 Launch Services 启动。Finder 双击和硬件交互按 [M9 实机清单](docs/validation.md#m9) 另行验收。M12 再验证分发用 `.app` 和 `.dmg` 安装。面向外部用户分发前，按 Apple 的 [Developer ID](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) 和[公证流程](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)完成签名、公证、票据附加与 Gatekeeper 检查。签名凭据不进入仓库。未授权覆盖、路径漂移、恢复误写、隐藏失败或误报成功均阻止发布。
 
 ## 14. Windows 11 x64 适配边界
 
-目标为 `x86_64-pc-windows-msvc`。Windows 客户端使用系统 OpenSSH Client 与同一套 SFTP 任务引擎，不依赖 WSL、额外的 Unix 工具或远端 Shell。M7 已接入本机盘符和 UNC 路径、远端斜杠路径、目录只读浏览、系统 ssh.exe 发现及 APPDATA、LOCALAPPDATA 位置选择。M8 增加 Windows 保留设备名、非法字符及尾随空格和句点校验，将私有目录锁、句柄身份和目录同步留给平台实现。Windows 传输和私有状态写入保持禁用，待实现句柄身份复核、重解析点防护、ACL 和安全提交。Windows 原生构建及 Windows 11 实机验收待完成。
+目标为 `x86_64-pc-windows-msvc`。Windows 客户端使用系统 OpenSSH Client 与同一套 SFTP 任务引擎，不依赖 WSL、额外的 Unix 工具或远端 Shell。M7 已接入本机盘符和 UNC 路径、远端斜杠路径、目录只读浏览、系统 ssh.exe 发现及 APPDATA、LOCALAPPDATA 位置选择。M8 增加 Windows 保留设备名、非法字符及尾随空格和句点校验，将私有目录锁、句柄身份和目录同步留给平台实现。M9 共用窗口内菜单和命令，使用 Ctrl 系列快捷键及 Segoe UI、Microsoft YaHei UI 字体回退。Windows 传输和私有状态写入保持禁用，待实现句柄身份复核、重解析点防护、ACL 和安全提交。Windows 原生构建及 Windows 11 实机验收待完成。
 
 | 用例 | 实施与验证要求 |
 |---|---|

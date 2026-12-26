@@ -1,6 +1,6 @@
 //! The visible connection owns panels[1]. A background tab owns its own panel
 //! and channels, so returning home never tears down a live SSH session.
-use super::{Action, file_table, hosts::Hosts, pane};
+use super::{Action, PaneInput, file_table, hosts::Hosts, pane};
 use crate::{
     directory::display,
     panel::{Endpoint, Move, Panel, address_for},
@@ -29,6 +29,7 @@ pub(super) struct Connection {
     pub session: Option<Session>,
     pub resolved: Option<Identity>,
     pub disconnect_requested: bool,
+    pub closing_tab: bool,
     pub drain: bool,
     id: u64,
     refresh: Option<PathBuf>,
@@ -82,6 +83,7 @@ impl Connection {
         p.revert();
         self.phase = Phase::Offline(reason);
         self.drain = false;
+        self.closing_tab = false;
         self.disconnect_requested = false;
         self.refresh = None;
     }
@@ -191,7 +193,23 @@ impl Server {
 
     pub fn disconnect(&mut self, p: &mut Panel, reason: Option<Failure>) {
         self.remember(p);
+        let close = std::mem::take(&mut self.current.closing_tab);
         self.current.disconnect(p, reason, &mut self.retiring);
+        if close {
+            self.switch(p, 0);
+        }
+    }
+
+    pub fn close_tab(&mut self, p: &mut Panel) {
+        if self.current.session.is_none() || self.current.drain {
+            return;
+        }
+        self.current.closing_tab = true;
+        if self.current.phase == Phase::Online {
+            self.current.disconnect_requested = true;
+        } else {
+            self.disconnect(p, None);
+        }
     }
 
     pub(super) fn switch(&mut self, p: &mut Panel, id: u64) {
@@ -346,8 +364,7 @@ impl Server {
         &mut self,
         ui: &mut Ui<'_>,
         p: &mut Panel,
-        active: bool,
-        focus: bool,
+        input: PaneInput,
         width: f32,
         runtime: &Handle,
     ) -> Action {
@@ -395,9 +412,7 @@ impl Server {
             let c = &mut self.current;
             match c.phase {
                 Phase::Online => {
-                    action = ui.key(("server-panel", c.id), |ui| {
-                        pane(ui, p, 1, active, focus, width)
-                    });
+                    action = ui.key(("server-panel", c.id), |ui| pane(ui, p, 1, input, width));
                 }
                 Phase::Connecting => {
                     ui.text(format_args!("正在连接 {}…", c.target.host)).muted();

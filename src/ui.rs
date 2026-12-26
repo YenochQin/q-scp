@@ -5,7 +5,10 @@ mod hosts;
 mod places;
 mod server;
 mod tasks;
-use crate::transfer::Queue;
+use crate::{
+    platform::desktop::{self, Command},
+    transfer::Queue,
+};
 
 #[derive(Default, PartialEq)]
 enum Exit {
@@ -55,6 +58,8 @@ pub struct Browser {
     exit: Exit,
     state: places::Persistence,
     drag: Option<Drag>,
+    menu: desktop::Menu,
+    display: Option<(f32, f32, f32)>,
 }
 
 impl Browser {
@@ -118,6 +123,8 @@ impl Browser {
             exit: Exit::Open,
             state: Default::default(),
             drag: None,
+            menu: Default::default(),
+            display: None,
         }
     }
 
@@ -278,6 +285,7 @@ impl Browser {
                         server.current.disconnect_requested = false;
                     }
                     if ui.button("返回").small().clicked() {
+                        server.current.closing_tab = false;
                         server.current.disconnect_requested = false;
                     }
                 });
@@ -365,6 +373,15 @@ struct Action {
     query: Option<crate::completion::Query>,
 }
 
+// All table and pointer coordinates are CPUI logical pixels, including on Retina.
+const ROW_HEIGHT: f32 = 32.;
+#[derive(Clone, Copy)]
+struct PaneInput {
+    active: bool,
+    focus: bool,
+    command: Option<Command>,
+}
+
 fn file_table(
     ui: &mut Ui<'_>,
     p: &mut Panel,
@@ -373,14 +390,14 @@ fn file_table(
     action: &mut Action,
 ) -> cpui::TableResponse {
     let color = ui.theme().accent;
-    let draggable = p.ready();
+    let draggable = p.ready() && crate::platform::require_transfer().is_ok();
     let entries = p.listing.as_ref().map_or(&[][..], |l| &l.entries[..]);
     let mut columns = vec![TableColumn::new("名称")];
     if width >= 350. {
         columns.push(TableColumn::new("大小").w(96));
     }
     ui.table(&columns, entries.len())
-        .row_height(32)
+        .row_height(ROW_HEIGHT)
         .h_fill()
         .selected(&mut p.cursor)
         .selection(&mut p.selected)
@@ -439,14 +456,12 @@ fn file_table(
         })
 }
 
-fn pane(
-    ui: &mut Ui<'_>,
-    p: &mut Panel,
-    side: usize,
-    active: bool,
-    focus: bool,
-    width: f32,
-) -> Action {
+fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f32) -> Action {
+    let PaneInput {
+        active,
+        focus,
+        command,
+    } = input;
     let mut action = Action::default();
     let mut focus_table = focus;
     let color = ui.theme().accent;
@@ -458,7 +473,18 @@ fn pane(
     } else {
         "服务器 · 本机模拟"
     };
-    let edit = active && ui.shortcut_pressed(Shortcut::command('l'));
+    let composing = !ui.input().preedit.is_empty();
+    let edit = active
+        && !composing
+        && !ui.is_dragging()
+        && (command == Some(Command::Path) || Command::Path.pressed(ui));
+    if command == Some(Command::SelectAll)
+        && let Some(listing) = &p.listing
+    {
+        p.selected = (0..listing.entries.len()).collect();
+        p.cursor = p.selected.first().copied();
+        focus_table = true;
+    }
     let mut nav = None;
     let address_blocked = p.loading && !remote;
     let mut hidden = p.hidden;
@@ -498,6 +524,10 @@ fn pane(
             }
         });
         let blocked = p.loading || p.dirty();
+        if !blocked && matches!(command, Some(Command::Hidden | Command::Refresh)) {
+            hidden ^= command == Some(Command::Hidden);
+            nav = Some((p.path().to_owned(), Move::Refresh));
+        }
         ui.row().gap(4).children(|ui| {
             if (remote || matches!(p.endpoint, Endpoint::Desktop))
                 && ui
@@ -634,7 +664,7 @@ fn pane(
         let zone = if ui
             .input()
             .pointer
-            .is_some_and(|(_, y)| y < response.rect().y + 33.)
+            .is_some_and(|(_, y)| y < response.rect().y + ROW_HEIGHT + 1.)
         {
             Zone::Invalid
         } else {
@@ -644,16 +674,18 @@ fn pane(
         if response.focused() || response.clicked() {
             action.focused = true;
         }
-        if let Some(i) = table.activated()
+        if !composing
+            && !edit
+            && let Some(i) = table.activated()
             && (!blocked || (!p.dirty() && p.listing.as_ref().is_some_and(|l| l.partial)))
             && let Some(entry) = p.listing.as_ref().and_then(|l| l.entries.get(i))
             && entry.kind == Kind::Directory
         {
             nav = Some((p.space().join(p.path(), &entry.name), Move::Visit));
         }
-        if response.focused() && ui.input().preedit.is_empty() {
-            action.copy = ui.key_pressed(Key::F5);
-            if ui.key_pressed(Key::Escape) && !ui.is_dragging() {
+        if response.focused() && !composing && !edit && command.is_none() && !ui.is_dragging() {
+            action.copy = ui.key_pressed(Key::F5) && ui.input().text.is_empty();
+            if ui.key_pressed(Key::Escape) {
                 p.revert();
                 p.selected.clear();
                 p.cursor = None;
@@ -663,16 +695,15 @@ fn pane(
                     && let Some(parent) = p.path().parent()
                 {
                     nav = Some((parent.to_owned(), Move::Visit));
-                } else if ui.shortcut_pressed(Shortcut::command('h'))
-                    || ui.shortcut_pressed(Shortcut::command('r'))
-                {
-                    hidden ^= ui.shortcut_pressed(Shortcut::command('h'));
+                } else if Command::Hidden.pressed(ui) || Command::Refresh.pressed(ui) {
+                    hidden ^= Command::Hidden.pressed(ui);
                     nav = Some((p.path().to_owned(), Move::Refresh));
-                } else if ui.shortcut_pressed(Shortcut::new(Key::Left).alt())
+                } else if (ui.shortcut_pressed(Shortcut::new(Key::Left).alt()) || ui.back_pressed())
                     && let Some(path) = p.back.last()
                 {
                     nav = Some((path.clone(), Move::Back));
-                } else if ui.shortcut_pressed(Shortcut::new(Key::Right).alt())
+                } else if (ui.shortcut_pressed(Shortcut::new(Key::Right).alt())
+                    || ui.forward_pressed())
                     && let Some(path) = p.forward.last()
                 {
                     nav = Some((path.clone(), Move::Forward));
@@ -730,6 +761,33 @@ impl Drop for Browser {
 }
 
 impl App for Browser {
+    // AppKit's Quit request uses close_requested and exits the event loop.
+    // Closing the last window alone leaves the app available via its Dock icon.
+    #[cfg(target_os = "macos")]
+    fn update(&mut self, app: &mut cpui::AppControl<'_>) {
+        if app.windows().is_empty() {
+            self.menu.suspend();
+            if app.reopened() {
+                match crate::window_options(self.fonts()) {
+                    Ok(options) => {
+                        self.focus = Some(self.active);
+                        for p in &mut self.panels {
+                            p.restore_scroll = true;
+                            p.completion.focused = false;
+                        }
+                        app.open_window(Window::MAIN, options);
+                    }
+                    Err(error) => {
+                        eprintln!("无法恢复窗口 · {error}");
+                        app.quit();
+                    }
+                }
+            }
+        } else if app.reopened() {
+            app.focus_window(Window::MAIN);
+        }
+    }
+
     fn close_requested(&mut self, _: Window) -> bool {
         if self.queue.busy() {
             self.exit = Exit::Confirm;
@@ -738,10 +796,21 @@ impl App for Browser {
         if self.copying {
             self.status = "正在复制，请等待完成后关闭".into();
         }
+        if !self.copying {
+            self.drag = None;
+            self.save_state();
+        }
         !self.copying
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        let composing = !ui.input().preedit.is_empty();
+        if composing {
+            // Keep composition keys out of CPUI's table and default-button routing.
+            for key in [Key::Tab, Key::Enter, Key::Escape, Key::F5, Key::SelectAll] {
+                ui.take_key(key);
+            }
+        }
         self.drain(ui);
         self.update_jobs(ui);
         if let Some(server) = &mut self.server {
@@ -761,7 +830,20 @@ impl App for Browser {
             .server
             .as_ref()
             .is_none_or(|s| s.current.phase == Phase::Online);
-        let width = ui.window_size().0;
+        let (width, height) = ui.window_size();
+        let geometry = (width, height, ui.scale_factor());
+        if self
+            .display
+            .replace(geometry)
+            .is_some_and(|last| last != geometry)
+        {
+            for p in &mut self.panels {
+                p.restore_scroll = true;
+            }
+            if let Some(drag) = &mut self.drag {
+                drag.invalidate();
+            }
+        }
         let available = width - 152.;
         if !self.started {
             self.started = true;
@@ -781,12 +863,9 @@ impl App for Browser {
                 self.refresh(ui, 1);
             }
         }
-        if ui.input().preedit.is_empty()
-            && self.panels[self.active].completion.focused
-            && ui.take_key(Key::Tab)
-        {
+        if !composing && self.panels[self.active].completion.focused && ui.take_key(Key::Tab) {
             self.panels[self.active].completion.tab = true;
-        } else if connected && ui.input().preedit.is_empty() && ui.take_key(Key::Tab) {
+        } else if connected && !composing && ui.take_key(Key::Tab) {
             self.focus = Some(1 - self.active);
         }
         let focus = self.focus.take();
@@ -794,8 +873,11 @@ impl App for Browser {
         let mut pressed = None;
         let mut hovered = None;
         let mut actions = [Action::default(), Action::default()];
+        let transfer_support = crate::platform::require_transfer();
         let enabled = [0, 1].map(|i| {
-            connected
+            transfer_support.is_ok()
+                && connected
+                && !composing
                 && !self.copying
                 && self.exit == Exit::Open
                 && self
@@ -804,6 +886,39 @@ impl App for Browser {
                     .is_none_or(|s| !s.current.drain && !s.current.disconnect_requested)
                 && self.panels[i].check(&self.panels[1 - i]).is_ok()
         });
+        let has_session = self
+            .server
+            .as_ref()
+            .is_some_and(|s| s.current.session.is_some());
+        let can_command = !composing
+            && !ui.is_dragging()
+            && self.exit == Exit::Open
+            && self
+                .server
+                .as_ref()
+                .is_none_or(|s| !s.current.disconnect_requested && !s.current.drain);
+        let panel = &self.panels[active];
+        let can_browse = panel.ready() && !panel.completion.focused;
+        let can_edit =
+            !(panel.loading && matches!(panel.endpoint, Endpoint::Desktop | Endpoint::Demo(_)));
+        let can_select = can_browse
+            && panel
+                .listing
+                .as_ref()
+                .is_some_and(|l| !l.entries.is_empty());
+        let editing = self.panels.iter().any(|p| p.completion.focused);
+        let allowed = |cmd| {
+            can_command
+                && match cmd {
+                    Command::Path => can_edit,
+                    Command::SelectAll => can_select,
+                    Command::Refresh | Command::Hidden => can_browse,
+                    Command::Upload => enabled[0] && !editing,
+                    Command::Download => enabled[1] && !editing,
+                    Command::Home | Command::CloseTab => has_session,
+                }
+        };
+        let mut menu_command = None;
         let left_width = self.split.clamp(285., (available - 285.).max(285.));
         let [left, right] = &mut self.panels;
         let [a, b] = &mut actions;
@@ -831,19 +946,22 @@ impl App for Browser {
                         .tooltip(warning);
                 }
                 ui.spacer();
-                ui.text(if width >= 1000. {
-                    "Ctrl+L  路径      Tab  切换      F5  复制"
-                } else {
-                    "F5  复制"
-                })
-                .muted()
-                .text_sm();
+                ui.text(desktop::hint(width >= 1000.)).muted().text_sm();
+                menu_command = self.menu.draw(ui, allowed);
+                if allowed(Command::CloseTab) && Command::CloseTab.pressed(ui) {
+                    menu_command = Some(Command::CloseTab);
+                }
             });
+            let pane_input = |side| PaneInput {
+                active: active == side,
+                focus: focus == Some(side),
+                command: menu_command.filter(|_| active == side),
+            };
             ui.resizable(&mut self.split)
                 .min(285)
                 .min_rest(395)
                 .first(|ui| {
-                    *a = pane(ui, left, 0, active == 0, focus == Some(0), left_width);
+                    *a = pane(ui, left, 0, pane_input(0), left_width);
                 })
                 .second(|ui| {
                     ui.row().fill().children(|ui| {
@@ -873,20 +991,12 @@ impl App for Browser {
                             server.draw(
                                 ui,
                                 right,
-                                active == 1,
-                                focus == Some(1),
+                                pane_input(1),
                                 available - left_width,
                                 &self.runtime,
                             )
                         } else {
-                            pane(
-                                ui,
-                                right,
-                                1,
-                                active == 1,
-                                focus == Some(1),
-                                available - left_width,
-                            )
+                            pane(ui, right, 1, pane_input(1), available - left_width)
                         };
                     });
                 });
@@ -959,7 +1069,9 @@ impl App for Browser {
             if !self.queue.jobs.is_empty() {
                 tasks::draw(ui, &mut self.queue);
             } else {
-                let detail = if browsing && self.status.is_empty() {
+                let detail = if let Err(reason) = transfer_support {
+                    reason
+                } else if browsing && self.status.is_empty() {
                     "复制目录包含隐藏项 · 如两端共享存储，请先确认源与目标不重叠"
                 } else {
                     &self.status
@@ -971,7 +1083,17 @@ impl App for Browser {
                     .text_sm();
             }
         });
-        if actions.iter().any(|a| a.released) {
+        if let Some(server) = &mut self.server {
+            match menu_command {
+                Some(Command::CloseTab) => server.close_tab(&mut self.panels[1]),
+                Some(Command::Home) => server.switch(&mut self.panels[1], 0),
+                _ => (),
+            }
+            if matches!(menu_command, Some(Command::CloseTab | Command::Home)) {
+                ui.request_repaint();
+            }
+        }
+        if actions.iter().any(|a| a.released) && !composing && menu_command.is_none() {
             if let Some(d) = self.drag.take() {
                 match d.finish(&self.panels, &actions) {
                     Ok(selection) => self.copy(ui, selection),
@@ -991,7 +1113,7 @@ impl App for Browser {
             if let Some(req) = action.request {
                 self.load(ui, side, req);
             }
-            if action.copy {
+            if action.copy && menu_command.is_none() && self.drag.is_none() && enabled[side] {
                 // CPUI provides key presses but no physical key-up event.
                 let now = std::time::Instant::now();
                 let repeated = self
@@ -1009,11 +1131,20 @@ impl App for Browser {
                 p.changed = false;
             }
         }
-        if let Some(side) = pressed {
+        let transfer = match menu_command {
+            Some(Command::Upload) => Some(0),
+            Some(Command::Download) => Some(1),
+            Some(_) => None,
+            None => pressed,
+        };
+        if !composing
+            && let Some(side) = transfer
+            && enabled[side]
+        {
             self.copy(ui, Selection::selected(side, &self.panels[side]));
         }
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 mod tests;

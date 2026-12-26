@@ -263,13 +263,20 @@ fn include(
 
 pub fn fonts(preferred: &str) -> cpui::FontSet {
     let mut stack = Vec::new();
+    let defaults = crate::platform::desktop::fonts();
     for name in [
         preferred.trim(),
+        defaults[0],
+        defaults[1],
         "Noto Sans",
         "Noto Sans CJK SC",
         "sans-serif",
     ] {
-        if !name.is_empty() {
+        if !name.is_empty()
+            && !stack
+                .iter()
+                .any(|v| matches!(v,cpui::FontSpec::Name(s) if s.eq_ignore_ascii_case(name)))
+        {
             stack.push(cpui::FontSpec::Name(name.to_owned()));
         }
     }
@@ -375,7 +382,9 @@ mod tests {
             initial_path(Space::Local, Path::new("/login"), "~").unwrap(),
             Path::new("/login")
         );
-        assert!(matches!(&fonts("").ui[0],cpui::FontSpec::Name(v) if v=="Noto Sans"));
+        assert!(
+            matches!(&fonts("").ui[0],cpui::FontSpec::Name(v) if v==crate::platform::desktop::fonts()[0])
+        );
         assert!(matches!(&fonts("Custom UI").ui[0],cpui::FontSpec::Name(v) if v=="Custom UI"));
     }
 }

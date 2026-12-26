@@ -9,6 +9,7 @@ use std::{
 
 mod filenames;
 pub use filenames::destination_name;
+pub mod desktop;
 mod environment;
 pub use environment::*;
 

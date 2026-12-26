@@ -51,6 +51,10 @@ fn generation(p: &Panel) -> Option<u64> {
 }
 
 impl Drag {
+    pub fn invalidate(&mut self) {
+        self.initial = Err("窗口尺寸或显示比例已变化，请重新拖动");
+    }
+
     pub fn start_pair(panels: [&Panel; 2], at: Origin) -> Self {
         let p = &panels[at.side];
         let rows = if p.selected.contains(&at.row) {

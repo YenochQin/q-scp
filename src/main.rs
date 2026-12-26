@@ -90,9 +90,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ),
         _ => unreachable!(),
     };
-    let options = cpui::Options::new("q-scp  ·  双栏文件管理器")
+    let options = window_options(app.fonts())?;
+    cpui::run(options, app).map_err(|e| format!("无法打开窗口，请检查桌面会话和系统字体。{e}"))?;
+    Ok(())
+}
+
+fn window_options(fonts: cpui::FontSet) -> Result<cpui::Options, Box<dyn std::error::Error>> {
+    Ok(cpui::Options::new("q-scp  ·  双栏文件管理器")
         .app_id("q-scp")
-        .fonts(app.fonts())
+        .fonts(fonts)
         .icon(cpui::Bitmap::from_png(include_bytes!(
             "../packaging/linux/q-scp.png"
         ))?)
@@ -101,9 +107,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             cpui::Theme::dark().with_accent(cpui::Color::hex(0x62d4cb)),
         )
         .size(1100, 680)
-        .min_size(760, 460);
-    cpui::run(options, app).map_err(|e| format!("无法打开窗口，请检查桌面会话和系统字体。{e}"))?;
-    Ok(())
+        .min_size(760, 460))
 }
 
 #[cfg(all(test, unix))]
