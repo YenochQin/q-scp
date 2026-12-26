@@ -70,7 +70,7 @@ impl Root {
         Ok(pair)
     }
 
-    fn directory(&self, path: &Path) -> io::Result<File> {
+    pub(crate) fn directory(&self, path: &Path) -> io::Result<File> {
         let relative = path.strip_prefix("/").map_err(Error::other)?;
         open(
             &self.0,
@@ -83,20 +83,25 @@ impl Root {
         )
     }
 
-    pub fn list(&self, path: &Path, hidden: bool) -> io::Result<Listing> {
+    pub fn list(
+        &self,
+        path: &Path,
+        hidden: bool,
+        preview: impl FnOnce(Listing),
+    ) -> io::Result<Listing> {
         let dir = self.directory(path)?;
         let location = Location {
             root: self.clone(),
             path: path.to_owned(),
             id: (&dir.metadata()?).into(),
         };
-        read_entries(path, &proc_path(&dir), hidden, Some(location))
+        read_entries(path, &proc_path(&dir), hidden, Some(location), preview)
     }
 }
 
-pub fn desktop(path: &Path, hidden: bool) -> io::Result<Listing> {
+pub fn desktop(path: &Path, hidden: bool, preview: impl FnOnce(Listing)) -> io::Result<Listing> {
     let dir = open_root(path)?;
-    let mut listing = read_entries(path, &proc_path(&dir), hidden, None)?;
+    let mut listing = read_entries(path, &proc_path(&dir), hidden, None, preview)?;
     listing.local_id = Some((&dir.metadata()?).into());
     Ok(listing)
 }
@@ -106,19 +111,39 @@ fn read_entries(
     directory: &Path,
     hidden: bool,
     location: Option<Location>,
+    preview: impl FnOnce(Listing),
 ) -> io::Result<Listing> {
+    let mut preview = Some(preview);
     let mut entries = Vec::new();
     for item in fs::read_dir(directory)? {
         let item = item?;
         let name = item.file_name();
         if hidden || !name.as_encoded_bytes().starts_with(b".") {
-            entries.push(Entry::new(name, &item.metadata()?));
+            match item.metadata() {
+                Ok(meta) => entries.push(Entry::new(name, &meta)),
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
+            if entries.len() == 64
+                && let Some(send) = preview.take()
+            {
+                let mut list = Listing::new(path.to_owned(), entries.clone(), location.clone());
+                list.partial = true;
+                send(list);
+            }
         }
     }
     Ok(Listing::new(path.to_owned(), entries, location))
 }
 
 impl Location {
+    pub fn child(&self, entry: &Entry) -> Result<Self, &'static str> {
+        Ok(Self {
+            root: self.root.clone(),
+            path: self.path.join(&entry.name),
+            id: entry.id.clone().ok_or("目录身份未知")?,
+        })
+    }
     fn reopen(&self) -> io::Result<File> {
         let f = self.root.directory(&self.path)?;
         if Identity::from(&f.metadata()?) != self.id {
@@ -197,4 +222,20 @@ fn copy_item(parent: &File, entry: &Entry, target: &Path, depth: usize) -> io::R
         out.sync_all()?;
     }
     unchanged(&source)
+}
+
+pub fn directories(root: Option<&Root>, path: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+    let dir = match root {
+        Some(root) => root.directory(path)?,
+        None => open_root(path)?,
+    };
+    let mut names = Vec::new();
+    for item in fs::read_dir(proc_path(&dir))? {
+        let item = item?;
+        if item.file_type()?.is_dir() {
+            names.push(item.file_name());
+        }
+    }
+    names.sort_unstable();
+    Ok(names)
 }

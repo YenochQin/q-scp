@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Directory,
     File,
@@ -17,7 +17,7 @@ pub enum Kind {
     Unsupported,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Identity(u64, u64);
 
 impl From<&Metadata> for Identity {
@@ -26,7 +26,7 @@ impl From<&Metadata> for Identity {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub name: OsString,
     pub kind: Kind,
@@ -135,6 +135,14 @@ pub fn resolve(base: &Path, input: &str) -> io::Result<PathBuf> {
 }
 
 impl Listing {
+    pub fn find(&self, old: &Entry) -> Option<usize> {
+        self.entries
+            .binary_search_by(|e| {
+                (e.kind != Kind::Directory, &e.name).cmp(&(old.kind != Kind::Directory, &old.name))
+            })
+            .ok()
+    }
+
     pub fn new(path: PathBuf, mut entries: Vec<Entry>, location: Option<Location>) -> Self {
         entries.sort_unstable_by(|a, b| {
             (a.kind != Kind::Directory, &a.name).cmp(&(b.kind != Kind::Directory, &b.name))

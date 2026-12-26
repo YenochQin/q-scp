@@ -1,7 +1,9 @@
+mod completion;
 mod directory;
 mod local;
 mod panel;
 mod remote;
+mod state;
 mod transfer;
 mod ui;
 
@@ -31,7 +33,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let handle = runtime.handle().clone();
     let scratch;
     let app = match args.as_slice() {
-        [] => ui::Browser::desktop(env::home_dir().unwrap_or_else(|| "/".into()), handle),
+        [] => ui::Browser::desktop(env::home_dir().unwrap_or_else(|| "/".into()), handle)
+            .with_state(state::Store::open()),
         [flag] if flag == "--demo" => {
             scratch = tempfile::Builder::new()
                 .permissions(fs::Permissions::from_mode(0o700))

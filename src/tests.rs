@@ -6,7 +6,7 @@ use std::{
 };
 
 fn finish(p: &mut Panel, req: Request) {
-    let result = req.local_list();
+    let result = req.local_list(|_| {});
     p.complete(req, result);
 }
 

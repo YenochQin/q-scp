@@ -394,3 +394,116 @@ fn changing_source_disappearing_source_and_special_files() {
     assert_eq!(fifo.result.unwrap().skipped, 1);
     assert!(!site.path("data/fifo").exists());
 }
+
+#[test]
+#[ignore = "requires local OpenSSH, Python and sftp-server"]
+fn crash_record_restarts_from_zero_and_never_removes_old_data() {
+    use crate::state::Store;
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "Q_SCP_TEST_CRASH_ROOT";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let root = PathBuf::from(root);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let target = Target {
+            host: "fixture".into(),
+            port: String::new(),
+            config: Some(root.join("client.conf")),
+        };
+        let host = rt.block_on(target.resolve()).unwrap().identity;
+        let src = root.join("local/input");
+        let plan = Plan {
+            host,
+            home: root.join("data"),
+            local_id: (&root.join("local").metadata().unwrap()).into(),
+            upload: true,
+            entry: Entry::new("input".into(), &src.metadata().unwrap()),
+            src,
+            dst: root.join("data/input"),
+        };
+        let loaded = Store::at(root.join("state")).unwrap();
+        let mut job = Job::new(plan, 1, Rules::default());
+        job.register(Some(&loaded.store.writer));
+        job.launch(rt.handle(), Waker::new(|| {}));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(9) {
+            if job.progress().bytes >= 4 * 1024 * 1024 {
+                // No Rust destructors, UI poll or normal cancellation/cleanup.
+                std::process::exit(73);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("worker did not reach checkpoint");
+    }
+    let site = Site::new();
+    let normal = crate::tests::inject_sftp_fault(site.dir.path(), "slow");
+    let src = site.path("local/input");
+    let dst = site.path("data/input");
+    let state = site.path("state");
+    let unrelated = site.path("data/.q-scp-deadbeefdeadbeef.part");
+    fs::write(&unrelated, b"not mine").unwrap();
+    fs::write(&src, vec![1; 8 * 1024 * 1024]).unwrap();
+    let stamp = src.metadata().unwrap().modified().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "transfer::tests::crash_record_restarts_from_zero_and_never_removes_old_data",
+            "--ignored",
+        ])
+        .env(CHILD, site.dir.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73));
+    fs::write(site.path("server.conf"), normal).unwrap();
+    let new = vec![2; 8 * 1024 * 1024];
+    fs::write(&src, &new).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&src)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let loaded = Store::at(state.clone()).unwrap();
+    assert_eq!(
+        state.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(loaded.interrupted.len(), 1);
+    let (id, record) = loaded.interrupted[0].clone();
+    let file = state.join(&id);
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(!fs::read_to_string(&file).unwrap().contains("client.conf"));
+    let current = record.current.as_ref().unwrap();
+    assert!(current.confirmed > 0 && current.confirmed < new.len() as u64);
+    assert!(current.temporary.is_file());
+    assert!(current.confirmed <= current.temporary.metadata().unwrap().len());
+    assert!(!dst.exists());
+    let mut queue = Queue {
+        writer: Some(loaded.store.writer.clone()),
+        ..Default::default()
+    };
+    assert!(!queue.busy());
+    let mut other = site.host.clone();
+    other.address = "wrong-host".into();
+    assert!(!queue.recover(&record, &other, &site.path("data")));
+    assert!(!queue.recover(&record, &site.host, &site.path("local")));
+    assert!(queue.recover(&record, &site.host, &site.path("data")));
+    loaded.store.writer.forget(id);
+    let start = Instant::now();
+    while queue.busy() {
+        queue.pump(site.rt.handle(), Waker::new(|| {}));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let result = queue.jobs[0].result.as_ref().unwrap();
+    assert_eq!(result.label(), "成功", "{:?}", result.notes);
+    assert_eq!(fs::read(&dst).unwrap(), new);
+    assert!(
+        fs::read(&current.temporary)
+            .unwrap()
+            .iter()
+            .all(|&b| b == 1)
+    );
+    assert_eq!(fs::read(&unrelated).unwrap(), b"not mine");
+    drop(loaded);
+    assert!(Store::at(state).unwrap().interrupted.is_empty());
+}

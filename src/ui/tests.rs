@@ -498,6 +498,13 @@ fn sftp_active_write_allows_navigation_and_cancel_on_exit() {
     f.key(Key::F5);
     f.wait_for(|b| b.queue.jobs.first().is_some_and(|j| j.progress().bytes > 0));
     assert_eq!(f.app.queue.jobs.len(), 1);
+    f.drag_to((80., 275.), (650., 305.));
+    f.wait_for(|b| b.queue.jobs.len() == 2 && !b.queue.jobs[1].active());
+    assert!(f.app.queue.jobs[0].active());
+    assert_eq!(
+        std::fs::read(remote.path().join("data/z-0")).unwrap(),
+        b"data"
+    );
     f.key(Key::SelectAll);
     assert_eq!(f.app.panels[0].selected.len(), 1002);
     f.ctx.input.pointer = Some((100., 232.));
@@ -505,8 +512,10 @@ fn sftp_active_write_allows_navigation_and_cancel_on_exit() {
     f.frame();
     f.ctx.input.push_shortcut(Shortcut::command('l'));
     f.frame();
-    f.ctx.input.text.push_str("Project_A");
+    f.ctx.input.text.push_str("测试目录");
     f.frame();
+    assert_eq!(f.app.panels[0].address, "测试目录");
+    f.edit_path("Project_A");
     f.key(Key::Enter);
     assert_eq!(f.app.panels[0].path(), local.join("Project_A"));
     assert!(!f.app.close_requested(Window::MAIN));
@@ -520,7 +529,347 @@ fn sftp_active_write_allows_navigation_and_cancel_on_exit() {
         std::fs::read_dir(remote.path().join("data"))
             .unwrap()
             .count(),
-        0
+        1
     );
     assert!(f.app.close_requested(Window::MAIN));
+}
+
+impl Fixture {
+    fn drag_to(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.ctx.input.pointer = Some(from);
+        self.ctx.input.down = true;
+        self.ctx.input.pressed = true;
+        self.frame();
+        self.ctx.input.pointer = Some(to);
+        self.frame();
+        self.frame();
+        assert!(self.app.drag.is_some());
+        self.ctx.input.down = false;
+        self.ctx.input.released = true;
+        self.settle();
+    }
+}
+
+#[test]
+fn drag_to_rows_blank_and_address() {
+    let mut f = Fixture::new();
+    let server = f.dir.path().join("服务器");
+    f.key(Key::SelectAll);
+    for to in [(640., 275.), (80., 211.), (130., 98.)] {
+        f.drag_to((80., 243.), to);
+        assert!(!server.join("input.toml").exists());
+    }
+    f.drag_to((80., 243.), (640., 211.));
+    assert!(
+        server.join("archive/Project_A/empty").is_dir(),
+        "{}",
+        f.app.status
+    );
+    assert!(server.join("archive/input.toml").is_file());
+    f.click(80., 211.);
+    f.drag_to((80., 243.), (640., 436.));
+    assert!(server.join("input.toml").is_file(), "{}", f.app.status);
+    assert!(!server.join("Project_A").exists());
+    f.drag_to((80., 211.), (675., 134.));
+    assert!(server.join("Project_A/empty").is_dir(), "{}", f.app.status);
+}
+
+impl Fixture {
+    fn edit_path(&mut self, input: &str) {
+        self.ctx.input.push_shortcut(Shortcut::command('l'));
+        self.frame();
+        self.ctx.input.text.push_str(input);
+        self.frame();
+    }
+}
+
+#[test]
+fn completion_edits_only_and_refresh_tracks_original_names() {
+    let mut f = Fixture::new();
+    f.edit_path("Proj");
+    assert_eq!(f.app.panels[0].completion.candidates, ["Project_A"]);
+    f.key(Key::Tab);
+    assert_eq!(f.app.panels[0].address, "Project_A/");
+    assert_eq!(f.app.panels[0].path(), std::path::Path::new("/"));
+    f.key(Key::Enter);
+    assert_eq!(f.app.panels[0].path(), std::path::Path::new("/Project_A"));
+    f.edit_path("/Project_A/em");
+    f.wait_for(|b| !b.panels[0].completion.candidates.is_empty());
+    f.key(Key::Tab);
+    assert_eq!(f.app.panels[0].address, "/Project_A/empty/");
+    assert!(f.app.queue.jobs.is_empty());
+}
+
+#[test]
+#[ignore = "requires local OpenSSH"]
+fn remote_suggestions_and_drag_to_child_directory() {
+    let (remote, mut f) = sftp_browser();
+    let home = remote.path().join("data");
+    std::fs::create_dir_all(home.join("目标/一级")).unwrap();
+    std::fs::write(home.join("目标/一.txt"), b"text").unwrap();
+    f.edit_path("~/目标/一");
+    f.wait_for(|b| !b.panels[1].completion.candidates.is_empty());
+    assert_eq!(f.app.panels[1].completion.candidates, ["一级"]);
+    f.key(Key::Tab);
+    assert_eq!(f.app.panels[1].address, "~/目标/一级/");
+    f.key(Key::Escape);
+    f.ctx.input.push_shortcut(Shortcut::command('r'));
+    f.settle();
+    f.drag_to((90., 243.), (650., 244.));
+    f.wait_for(|b| !b.queue.jobs.is_empty() && !b.queue.busy());
+    assert_eq!(
+        std::fs::read(home.join("目标/input.toml")).unwrap(),
+        b"n = 42\n"
+    );
+    assert!(!home.join("input.toml").exists());
+}
+
+#[test]
+fn favorites_and_navigation_survive_restart_without_connecting() {
+    use crate::state::Store;
+    let mut f = Fixture::new();
+    let state = f.dir.path().join("state");
+    let home = f.dir.path().join("本机");
+    f.ctx = Context::new(Theme::light());
+    let handle = f._runtime.handle().clone();
+    let browser = || Browser::desktop(home.clone(), handle.clone());
+    f.app = browser().with_state(Store::at(state.clone()));
+    f.settle();
+    f.edit_path("Project_A");
+    f.key(Key::Enter);
+    f.click(361., 67.);
+    f.click(410., 105.);
+    assert_eq!(f.app.panels[0].favorites, vec![home.join("Project_A")]);
+    f.click(450., 66.);
+    f.settle();
+    f.app = browser();
+    f.app = browser().with_state(Store::at(state.clone()));
+    f.settle();
+    assert_eq!(f.app.panels[0].path(), home.join("Project_A"));
+    assert!(f.app.panels[0].hidden);
+    assert_eq!(f.app.panels[0].back, vec![home.clone()]);
+    assert_eq!(f.app.panels[0].favorites, vec![home.join("Project_A")]);
+    assert!(f.app.server.as_ref().unwrap().session.is_none());
+    f.app = browser();
+    std::fs::rename(home.join("Project_A"), home.join("moved")).unwrap();
+    f.app = browser().with_state(Store::at(state));
+    f.settle();
+    assert!(f.app.panels[0].error.is_some());
+    assert!(f.app.panels[0].listing.is_none());
+    f.click(30., 96.);
+    assert!(f.app.panels[0].ready());
+    assert_eq!(f.app.panels[0].path(), home);
+}
+
+#[test]
+fn changed_target_or_connection_invalidates_drag() {
+    let mut f = Fixture::new();
+    let origin = Origin { side: 0, row: 1 };
+    let d = Drag::start_pair(f.app.panels.each_ref(), origin);
+    let actions = [
+        Action::default(),
+        Action {
+            hover: Some(Zone::Current),
+            ..Default::default()
+        },
+    ];
+    let right = &mut f.app.panels[1];
+    let req = right.begin("/archive".into(), Move::Visit, false);
+    let result = req.local_list(|_| {});
+    right.complete(req, result);
+    assert!(d.finish(&f.app.panels, &actions).is_err());
+    let d = Drag::start_pair(f.app.panels.each_ref(), origin);
+    f.app.panels[1].endpoint = Endpoint::Remote(3);
+    assert!(d.finish(&f.app.panels, &actions).is_err());
+}
+
+#[test]
+#[ignore = "requires local OpenSSH"]
+fn drag_download_into_local_subdir_rejects_link_and_dirty_path() {
+    let (temp, mut f) = sftp_browser();
+    let data = temp.path().join("data");
+    std::fs::write(data.join("report"), b"download").unwrap();
+    std::os::unix::fs::symlink(".", data.join("alias")).unwrap();
+    f.ctx.input.push_shortcut(Shortcut::command('r'));
+    f.settle();
+    f.drag_to((90., 243.), (635., 243.));
+    assert!(f.app.queue.jobs.is_empty());
+    f.click(650., 276.);
+    f.edit_path("unsubmitted");
+    f.drag_to((90., 243.), (635., 438.));
+    assert!(f.app.queue.jobs.is_empty());
+    f.click(665., 169.);
+    f.key(Key::Escape);
+    f.drag_to((639., 276.), (88., 212.));
+    f.wait_for(|b| !b.queue.jobs.is_empty() && !b.queue.busy());
+    assert_eq!(
+        std::fs::read(f.dir.path().join("本机/Project_A/report")).unwrap(),
+        b"download"
+    );
+    assert!(!f.dir.path().join("本机/report").exists());
+}
+
+#[test]
+fn refresh_preserves_selected_and_top_visible_names() {
+    let mut f = Fixture::new();
+    let dir = f.dir.path().join("本机");
+    for i in 0..1500 {
+        std::fs::write(dir.join(format!("z-{i:04}")), b"").unwrap();
+    }
+    f.ctx.input.push_shortcut(Shortcut::command('r'));
+    f.settle();
+    f.ctx.input.pointer = Some((100., 300.));
+    f.ctx.input.scroll = 4600.;
+    f.settle();
+    f.click(110., 254.);
+    let p = &f.app.panels[0];
+    assert!(p.scroll.0 > 10);
+    let row = p.scroll.0;
+    let selected = *p.selected.first().unwrap();
+    for i in 0..10 {
+        std::fs::write(dir.join(format!("insert-{i}")), b"").unwrap();
+    }
+    f.ctx.input.push_shortcut(Shortcut::command('r'));
+    f.settle();
+    let p = &f.app.panels[0];
+    assert_eq!(p.selected.first(), Some(&(selected + 10)));
+    assert_eq!(p.scroll.0, row + 10);
+}
+
+#[test]
+#[ignore = "creates 100000 empty files in a private tmpfs directory"]
+fn local_large_directory_frames() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let mut f = Fixture::new();
+    let mut prev = 0;
+    for count in [1000usize, 10000, 100000] {
+        for i in prev..count {
+            std::fs::File::create_new(scratch.path().join(format!("file-{i:06}"))).unwrap();
+        }
+        prev = count;
+        for _ in 0..3 {
+            f.app.panels[0] = Panel::at(Endpoint::Desktop, scratch.path().to_owned());
+            let panel = &mut f.app.panels[0];
+            let req = panel.begin(scratch.path().to_owned(), Move::Refresh, false);
+            let mut first = None;
+            let start = Instant::now();
+            let result = req.local_list(|preview| {
+                assert!(preview.partial);
+                assert_eq!(preview.entries.len(), 64);
+                f.app.panels[0].complete(req.clone(), Ok(preview));
+                f.frame();
+                first = Some(start.elapsed());
+            });
+            f.app.panels[0].complete(req, result);
+            f.frame();
+            let full = start.elapsed();
+            assert_eq!(
+                f.app.panels[0].listing.as_ref().unwrap().entries.len(),
+                count
+            );
+            f.ctx.input.pointer = Some((70., 250.));
+            let mut frames = Vec::new();
+            for _ in 0..60 {
+                f.ctx.input.scroll = 240.;
+                let tick = Instant::now();
+                f.frame();
+                frames.push(tick.elapsed());
+            }
+            frames.sort_unstable();
+            let hwm = std::fs::read_to_string("/proc/self/status").unwrap();
+            let peak = hwm.lines().find(|l| l.starts_with("VmHWM")).unwrap();
+            println!(
+                "{count}: first {:?}, full {full:?}, scroll p95 {:?}, {peak}",
+                first.unwrap(),
+                frames[56]
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires local OpenSSH"]
+fn restart_requires_explicit_reconnect_and_retransfer() {
+    use crate::state::Store;
+    let (remote, mut f) = sftp_browser();
+    let data = remote.path().join("data");
+    let state = f.dir.path().join("settings");
+    let local = f.dir.path().join("本机");
+    let loaded = Store::at(state.clone()).unwrap();
+    let host = f
+        .app
+        .server
+        .as_ref()
+        .unwrap()
+        .resolved
+        .as_ref()
+        .unwrap()
+        .clone();
+    f.app.panels[0].selected.insert(1);
+    f.app
+        .queue
+        .enqueue(
+            &f.app.panels,
+            &Selection::selected(0, &f.app.panels[0]),
+            &host,
+        )
+        .unwrap();
+    loaded
+        .store
+        .writer
+        .register(&f.app.queue.jobs[0].plan)
+        .unwrap();
+    drop(loaded);
+    f.app =
+        Browser::desktop(local, f._runtime.handle().clone()).with_state(Store::at(state.clone()));
+    f.ctx = Context::new(Theme::light());
+    f.settle();
+    assert!(f.app.queue.jobs.is_empty() && f.app.state.records.len() == 1);
+    assert!(f.app.server.as_ref().unwrap().session.is_none());
+    f.app.server.as_mut().unwrap().target = host.target;
+    f.click(1058., 108.);
+    f.wait_for(|b| b.panels[1].ready());
+    assert!(f.app.queue.jobs.is_empty() && !data.join("input.toml").exists());
+    f.click(263., 28.);
+    f.click(283., 202.);
+    assert_eq!(f.app.queue.jobs.len(), 1);
+    f.wait_for(|b| !b.queue.busy());
+    assert_eq!(std::fs::read(data.join("input.toml")).unwrap(), b"n = 42\n");
+    assert!(f.app.state.records.is_empty());
+}
+
+#[test]
+#[ignore = "requires local OpenSSH"]
+fn reconnect_restores_only_the_matching_endpoint() {
+    use crate::state::Store;
+    let (remote, mut f) = sftp_browser();
+    let state = f.dir.path().join("nav");
+    let home = remote.path().join("data");
+    let deep = home.join("archive");
+    std::fs::create_dir(&deep).unwrap();
+    f.app = f.app.with_state(Store::at(state.clone()));
+    f.edit_path("archive");
+    f.key(Key::Enter);
+    assert_eq!(f.app.panels[1].path(), deep);
+    f.app.panels[1].favorites.push(deep.clone());
+    let browser = Browser::desktop(f.dir.path().join("本机"), f._runtime.handle().clone());
+    let config = remote.path().join("client.conf");
+    f.app = browser;
+    let mut loaded = Store::at(state).unwrap();
+    assert_eq!(loaded.settings.hosts.len(), 1);
+    // Test-only ssh -F override is intentionally absent from the on-disk identity.
+    loaded.settings.hosts[0].0.target.config = Some(config.clone());
+    f.app = f.app.with_state(Ok(loaded));
+    f.ctx = Context::new(Theme::light());
+    f.settle();
+    let server = f.app.server.as_mut().unwrap();
+    assert_eq!(server.target.host, "fixture");
+    assert!(server.session.is_none());
+    server.target.config = Some(config);
+    f.click(1058., 108.);
+    f.wait_for(|b| b.panels[1].ready());
+    assert_eq!(f.app.panels[1].path(), deep);
+    assert_eq!(f.app.panels[1].favorites, [deep]);
+    assert_eq!(f.app.panels[1].back, [home]);
+    assert!(f.app.panels[0].favorites.is_empty());
 }

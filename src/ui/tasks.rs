@@ -233,7 +233,11 @@ pub(super) fn draw(ui: &mut Ui<'_>, queue: &mut Queue) {
     let count = queue.jobs.iter().filter(|j| j.active()).count();
     let mut speed = 0.;
     let mut conflicts = 0;
-    for job in queue.jobs.iter().filter(|j| j.active()) {
+    for job in queue
+        .jobs
+        .iter()
+        .filter(|j| j.active() && j.started.is_some())
+    {
         let p = job.progress();
         speed += p.speed;
         conflicts += usize::from(p.conflict.is_some());
@@ -276,10 +280,20 @@ pub(super) fn draw(ui: &mut Ui<'_>, queue: &mut Queue) {
     });
     if !queue.collapsed {
         let h = (ui.window_size().1 * 0.27).clamp(94., 230.);
-        ui.scroll().w_fill().h(h).gap(5).children(|ui| {
-            for (i, job) in queue.jobs.iter_mut().enumerate().rev() {
-                ui.key((job.batch, i), |ui| draw_job(ui, job));
-            }
-        });
+        let count = queue.jobs.len();
+        ui.list(count)
+            .w(cpui::Sizing::FILL)
+            .h(h)
+            .estimated_row_height(46)
+            .row_key(|n| {
+                let job = &queue.jobs[count - 1 - n];
+                (job.batch, job.plan.src.clone())
+            })
+            .show(|ui, n| {
+                ui.column()
+                    .w_fill()
+                    .pb(5)
+                    .children(|ui| draw_job(ui, &mut queue.jobs[count - 1 - n]));
+            });
     }
 }

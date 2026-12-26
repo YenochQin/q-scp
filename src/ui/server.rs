@@ -1,11 +1,12 @@
 use super::{Action, file_table, pane};
+use crate::state::Navigation;
 use crate::{
     directory::display,
     panel::{Endpoint, Move, Panel, address_for},
     remote::{Event, Failure, Identity, Session, Target},
 };
 use cpui::{Ui, Waker};
-use std::{collections::HashMap, path::PathBuf};
+use std::collections::HashMap;
 use tokio::{runtime::Handle, sync::mpsc::error::TryRecvError, task::JoinHandle};
 
 #[derive(PartialEq, Eq, Default)]
@@ -17,13 +18,6 @@ pub(super) enum Phase {
     Offline(Option<Failure>),
 }
 
-struct Navigation {
-    path: PathBuf,
-    back: Vec<PathBuf>,
-    forward: Vec<PathBuf>,
-    hidden: bool,
-}
-
 #[derive(Default)]
 pub(super) struct Server {
     pub target: Target,
@@ -33,25 +27,19 @@ pub(super) struct Server {
     pub disconnect_requested: bool,
     pub drain: bool,
     generation: u64,
-    history: HashMap<Identity, Navigation>,
+    pub history: HashMap<Identity, Navigation>,
+    pub last: Option<Target>,
     retiring: Vec<JoinHandle<()>>,
 }
 
 impl Server {
-    fn remember(&mut self, p: &Panel) {
+    pub fn remember(&mut self, p: &Panel) {
         if self.phase == Phase::Online
-            && p.listing.as_ref().is_some_and(|l| !l.partial)
             && let Some(id) = &self.resolved
+            && let Some(nav) = Navigation::capture(p)
         {
-            self.history.insert(
-                id.clone(),
-                Navigation {
-                    path: p.path().to_owned(),
-                    back: p.back.clone(),
-                    forward: p.forward.clone(),
-                    hidden: p.hidden,
-                },
-            );
+            self.history.insert(id.clone(), nav);
+            self.last = Some(id.target.clone());
         }
     }
 
@@ -108,14 +96,12 @@ impl Server {
                     *p = Panel::at(Endpoint::Remote(self.generation), home.clone());
                     let mut path = home;
                     if let Some(nav) = self.resolved.as_ref().and_then(|id| self.history.get(id)) {
-                        p.back = nav.back.clone();
-                        p.forward = nav.forward.clone();
-                        p.hidden = nav.hidden;
-                        path = nav.path.clone();
+                        path = nav.restore(p);
                     }
                     p.address = address_for(&path);
                     session.load(p.begin(path, Move::Refresh, p.hidden));
                 }
+                Ok(Event::Candidates(q, names)) => p.completion.receive(q, names),
                 Ok(Event::Listed(req, result)) => p.complete(req, result),
                 Ok(Event::Closed(reason)) => self.disconnect(p, Some(reason)),
                 Err(TryRecvError::Empty) => break,
@@ -229,7 +215,7 @@ impl Server {
                             .tooltip(&path)
                             .muted();
                         ui.column().fill().disabled(true).children(|ui| {
-                            file_table(ui, p, width);
+                            file_table(ui, p, width, 1, &mut Action::default());
                         });
                     } else {
                         ui.text("端口留空时使用 SSH 配置。").muted();

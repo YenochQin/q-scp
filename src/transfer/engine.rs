@@ -5,6 +5,7 @@ use super::{
 use crate::{
     directory::{Entry, Identity, Kind, display},
     remote::Transport,
+    state::{Checkpoint, Record, Ticket},
 };
 use bytes::BytesMut;
 use cpui::Waker;
@@ -44,6 +45,7 @@ struct Worker<'a> {
     tick: Instant,
     previous: u64,
     first_attempt: bool,
+    ticket: Option<Ticket>,
 }
 
 pub(super) fn execute(
@@ -52,6 +54,7 @@ pub(super) fn execute(
     rules: Rules,
     prior: Option<Report>,
     wake: &Waker,
+    ticket: Option<Ticket>,
 ) -> Report {
     let first_attempt = prior.is_none();
     let mut report = prior.unwrap_or_default();
@@ -96,6 +99,7 @@ pub(super) fn execute(
         src,
         dst,
         first_attempt,
+        ticket,
         progress: Progress {
             destination: plan.dst.clone(),
             total: if plan.entry.kind == Kind::File {
@@ -116,6 +120,19 @@ pub(super) fn execute(
 }
 
 impl Worker<'_> {
+    fn checkpoint(&self, current: Option<&Checkpoint>) -> Result<()> {
+        if let Some(ticket) = &self.ticket {
+            let mut plan = self.plan.clone();
+            plan.dst = self.report.destination.clone();
+            ticket.checkpoint(Record {
+                plan,
+                current: current.cloned(),
+                completed: self.report.completed,
+            })?;
+        }
+        Ok(())
+    }
+
     fn check(&self) -> Result<()> {
         if self.control.cancelled.load(Ordering::Relaxed) {
             Err(Error::new(ErrorKind::Interrupted, "已取消"))
@@ -175,6 +192,14 @@ impl Worker<'_> {
                     self.report.failures.push(item);
                 }
                 Err(e) => self.report.notes.push(format!("核对失败 · {e}")),
+            }
+            return;
+        }
+        // The enqueue record must be durable before the first destination mutation.
+        if let Err(e) = self.checkpoint(None) {
+            self.report.notes.push(e.to_string());
+            if self.report.failures.is_empty() {
+                self.report.failures.push(Item::from(self.plan));
             }
             return;
         }
@@ -385,6 +410,7 @@ impl Worker<'_> {
                     if item.src == self.plan.src {
                         self.report.destination = item.dst.clone();
                         self.progress.destination = item.dst.clone();
+                        self.checkpoint(None)?;
                     }
                     existing = None;
                 }
@@ -465,8 +491,17 @@ impl Worker<'_> {
             .dst
             .with_file_name(format!(".q-scp-{random:016x}.part"));
         self.check()?;
+        let mut checkpoint = Checkpoint {
+            source: item.src.clone(),
+            destination: item.dst.clone(),
+            temporary: temp.clone(),
+            confirmed: 0,
+            source_entry: from.clone(),
+        };
+        self.checkpoint(Some(&checkpoint))?;
+        self.check()?;
         let mut writer = self.mutation(item, Some(&temp), dst.create(name(&temp)))?;
-        let streamed = self.stream(&mut reader, &mut writer, from);
+        let streamed = self.stream(&mut reader, &mut writer, from, &mut checkpoint);
         // Compare the open handle to the directory entry before either publishing
         // or cleaning it. Only the local side exposes a stable inode identifier.
         let owned = writer.stat(name(&temp));
@@ -532,9 +567,16 @@ impl Worker<'_> {
         result.map(|_| ())
     }
 
-    fn stream(&mut self, reader: &mut Stream, writer: &mut Stream, from: &Entry) -> Result<u64> {
+    fn stream(
+        &mut self,
+        reader: &mut Stream,
+        writer: &mut Stream,
+        from: &Entry,
+        checkpoint: &mut Checkpoint,
+    ) -> Result<u64> {
         let mut buf = BytesMut::with_capacity(io::BLOCK);
         let mut size = 0u64;
+        let mut last = Instant::now();
         writer.restrict()?;
         self.publish("传输中", false);
         loop {
@@ -549,6 +591,14 @@ impl Worker<'_> {
             self.check()?;
             writer.write(&buf)?;
             size += n as u64;
+            if self.ticket.is_some()
+                && (size - checkpoint.confirmed >= 4 * 1024 * 1024
+                    || last.elapsed() >= Duration::from_secs(1))
+            {
+                checkpoint.confirmed = size;
+                self.checkpoint(Some(checkpoint))?;
+                last = Instant::now();
+            }
             self.progress.bytes = self.report.bytes + size;
             self.publish("传输中", false);
         }
@@ -562,6 +612,10 @@ impl Worker<'_> {
                 .push(format!("{} · 属性未保留 · {e}", display(&from.name)));
         }
         writer.sync()?;
+        if checkpoint.confirmed != size {
+            checkpoint.confirmed = size;
+            self.checkpoint(Some(checkpoint))?;
+        }
         Ok(size)
     }
 }

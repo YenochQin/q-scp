@@ -6,15 +6,16 @@ use tokio::{
     time::timeout,
 };
 
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Target {
     pub host: String,
     pub port: String,
     #[cfg(test)]
+    #[serde(skip)]
     pub config: Option<PathBuf>,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct Identity {
     pub target: Target,
     pub address: String,

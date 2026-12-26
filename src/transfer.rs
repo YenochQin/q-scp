@@ -3,8 +3,9 @@ mod engine;
 mod io;
 use crate::{
     directory::{Entry, Identity as LocalId},
-    panel::{Endpoint, Panel},
+    panel::{Endpoint, Panel, Selection},
     remote::Identity,
+    state::{Record, Ticket, Writer},
 };
 use cpui::Waker;
 use std::{
@@ -19,13 +20,16 @@ use std::{
 };
 use tokio::{runtime::Handle, task::JoinHandle};
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Plan {
     pub host: Identity,
+    #[serde(with = "crate::state::path")]
     pub home: PathBuf,
     pub local_id: LocalId,
     pub upload: bool,
+    #[serde(with = "crate::state::path")]
     pub src: PathBuf,
+    #[serde(with = "crate::state::path")]
     pub dst: PathBuf,
     pub entry: Entry,
 }
@@ -181,6 +185,7 @@ pub struct Job {
     rules: Rules,
     control: Arc<Control>,
     worker: Option<Running>,
+    ticket: Option<Ticket>,
 }
 
 impl Job {
@@ -196,7 +201,31 @@ impl Job {
             expanded: false,
             apply_all: false,
             worker: None,
+            ticket: None,
             control: Arc::default(),
+        }
+    }
+    fn register(&mut self, writer: Option<&Writer>) {
+        if self.ticket.is_none()
+            && let Some(writer) = writer
+        {
+            match writer.register(&self.plan) {
+                Ok(ticket) => self.ticket = Some(ticket),
+                Err(e) => {
+                    self.result = Some(Report {
+                        notes: vec![e.to_string()],
+                        failures: vec![Item::from(&self.plan)],
+                        ..Default::default()
+                    })
+                }
+            }
+        }
+    }
+    fn finish_record(&mut self, report: &Report) {
+        if !report.needs_review()
+            && let Some(ticket) = self.ticket.take()
+        {
+            ticket.forget();
         }
     }
     pub fn active(&self) -> bool {
@@ -216,6 +245,7 @@ impl Job {
         if self.worker.is_none() {
             let mut report = self.prior.take().unwrap_or_default();
             report.cancelled = true;
+            self.finish_record(&report);
             self.result = Some(report);
         }
     }
@@ -259,8 +289,9 @@ impl Job {
         let rules = self.rules.clone();
         self.started = Some(SystemTime::now());
         self.attempts += 1;
+        let ticket = self.ticket.clone();
         let task = runtime.spawn_blocking(move || {
-            let report = engine::execute(plan, control, rules, prior, &wake);
+            let report = engine::execute(plan, control, rules, prior, &wake, ticket);
             let _ = tx.send(report);
             wake.wake();
         });
@@ -284,6 +315,7 @@ impl Job {
         };
         self.worker = None;
         self.expanded |= result.needs_review() || result.reviewed;
+        self.finish_record(&result);
         self.result = Some(result);
         true
     }
@@ -292,6 +324,7 @@ impl Job {
 #[derive(Default)]
 pub struct Queue {
     pub jobs: Vec<Job>,
+    pub writer: Option<Writer>,
     batch: u64,
     pub collapsed: bool,
 }
@@ -300,26 +333,29 @@ impl Queue {
     pub fn enqueue(
         &mut self,
         panels: &[Panel; 2],
-        source: usize,
+        selection: &Selection,
         host: &Identity,
     ) -> Result<(), &'static str> {
+        let source = selection.source;
         let src = &panels[source];
         let dst = &panels[1 - source];
-        src.check(dst)?;
+        selection.validate(src, dst)?;
+        let parent = Selection::parent(dst, selection.child);
         if !matches!(panels[0].endpoint, Endpoint::Desktop)
             || !matches!(panels[1].endpoint, Endpoint::Remote(_))
         {
             return Err("需要有效的 SFTP 连接");
         }
-        let local_id = panels[0]
-            .listing
-            .as_ref()
-            .and_then(|l| l.local_id.clone())
-            .ok_or("请刷新本机目录")?;
+        let local = panels[0].listing.as_ref().unwrap();
+        let local_id = match (source, selection.child) {
+            (1, Some(i)) => local.entries[i].id.clone(),
+            _ => local.local_id.clone(),
+        }
+        .ok_or("请刷新本机目录")?;
         self.batch += 1;
         self.collapsed = false;
         let rules = Rules::default();
-        for &i in &src.selected {
+        for &i in &selection.rows {
             let entry = src.listing.as_ref().unwrap().entries[i].clone();
             let plan = Plan {
                 host: host.clone(),
@@ -327,12 +363,33 @@ impl Queue {
                 local_id: local_id.clone(),
                 upload: source == 0,
                 src: src.path().join(&entry.name),
-                dst: dst.path().join(&entry.name),
+                dst: parent.join(&entry.name),
                 entry,
             };
-            self.jobs.push(Job::new(plan, self.batch, rules.clone()));
+            let mut job = Job::new(plan, self.batch, rules.clone());
+            job.register(self.writer.as_ref());
+            self.jobs.push(job);
         }
         Ok(())
+    }
+
+    // Explicit restart only. Never inject a previous temporary path, confirmed
+    // offset, SSH option, or overwrite rule into a new execution.
+    pub fn recover(&mut self, record: &Record, host: &Identity, home: &std::path::Path) -> bool {
+        if !record.matches(host, home) {
+            return false;
+        }
+        let mut plan = record.plan.clone();
+        plan.host = host.clone();
+        self.batch += 1;
+        let mut job = Job::new(plan, self.batch, Rules::default());
+        job.register(self.writer.as_ref());
+        if job.result.is_some() {
+            return false;
+        }
+        self.jobs.push(job);
+        self.collapsed = false;
+        true
     }
 
     pub fn busy(&self) -> bool {
@@ -387,6 +444,10 @@ impl Queue {
                     && (k < i || other.worker.is_some())
                     && j.plan.overlaps(&other.plan)
             }) {
+                continue;
+            }
+            self.jobs[i].register(self.writer.as_ref());
+            if !self.jobs[i].active() {
                 continue;
             }
             self.jobs[i].launch(runtime, wake.clone());

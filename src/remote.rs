@@ -1,5 +1,6 @@
 //! One task owns one SSH child. Each new connection gets fresh channels.
 mod ssh;
+use crate::completion::Query;
 use crate::{
     directory::{Entry, Listing},
     panel::Request,
@@ -25,10 +26,12 @@ pub enum Event {
     Connected(PathBuf),
     Listed(Request, io::Result<Listing>),
     Closed(Failure),
+    Candidates(Query, Vec<std::ffi::OsString>),
 }
 
 pub struct Session {
     requests: watch::Sender<Option<Request>>,
+    pub queries: watch::Sender<Option<Query>>,
     pub events: mpsc::Receiver<Event>,
     pub task: JoinHandle<()>,
 }
@@ -49,15 +52,17 @@ impl Output {
 impl Session {
     pub fn start(runtime: &Handle, target: Target, wake: Waker) -> Self {
         let (requests, reader) = watch::channel(None);
+        let (queries, edits) = watch::channel(None);
         let (tx, events) = mpsc::channel(4);
         let output = Output { tx, wake };
         let task = runtime.spawn(async move {
-            if let Err(reason) = run(target, reader, &output).await {
+            if let Err(reason) = run(target, reader, edits, &output).await {
                 output.send(Event::Closed(reason)).await;
             }
         });
         Self {
             requests,
+            queries,
             events,
             task,
         }
@@ -69,7 +74,12 @@ impl Session {
 }
 
 type Requests = watch::Receiver<Option<Request>>;
-async fn run(target: Target, mut requests: Requests, output: &Output) -> Result<(), Failure> {
+async fn run(
+    target: Target,
+    mut requests: Requests,
+    edits: watch::Receiver<Option<Query>>,
+    output: &Output,
+) -> Result<(), Failure> {
     let config = tokio::select! {
         result=target.resolve()=>result?,
         _=requests.changed()=>return Ok(()),
@@ -84,6 +94,7 @@ async fn run(target: Target, mut requests: Requests, output: &Output) -> Result<
         output.send(Event::Connected(home)).await;
         tokio::select! {
             _=transport.child.wait()=>Err(Failure::Disconnected),
+            _=suggest(&sftp,edits,output)=>Ok(()),
             result=browse(&sftp,&mut requests,output)=>result,
         }
     }
@@ -266,3 +277,39 @@ pub fn available() -> bool {
 
 #[cfg(test)]
 mod tests;
+
+async fn suggest(sftp: &Sftp, mut edits: watch::Receiver<Option<Query>>, output: &Output) {
+    while edits.changed().await.is_ok() {
+        loop {
+            let Some(query) = edits.borrow_and_update().clone() else {
+                break;
+            };
+            let fetch = async {
+                let mut stream = Box::pin(sftp.fs().open_dir(&query.parent).await?.read_dir());
+                let mut names = Vec::new();
+                while let Some(item) = stream.next().await {
+                    let item = item?;
+                    if item.file_type().is_some_and(|t| t.is_dir())
+                        && child_name(item.filename()).unwrap_or(false)
+                    {
+                        names.push(item.filename().as_os_str().to_owned());
+                    }
+                }
+                tokio::task::spawn_blocking(move || {
+                    names.sort_unstable();
+                    names
+                })
+                .await
+                .map_err(Error::from)
+            };
+            tokio::select! {
+                update=edits.changed()=>{if update.is_err(){return;}continue;}
+                names=timeout(Duration::from_secs(10),fetch)=>{
+                    let names=names.ok().and_then(Result::ok).unwrap_or_default();
+                    output.send(Event::Candidates(query,names)).await;
+                    break;
+                }
+            }
+        }
+    }
+}

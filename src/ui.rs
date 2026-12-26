@@ -1,5 +1,7 @@
 use crate::directory::{Kind, Listing, display};
 use crate::local::Root;
+mod drag;
+mod places;
 mod server;
 mod tasks;
 use crate::transfer::Queue;
@@ -12,8 +14,9 @@ enum Exit {
     Waiting,
 }
 
-use crate::panel::{Endpoint, Move, Panel, Request};
+use crate::panel::{Endpoint, Move, Panel, Request, Selection};
 use cpui::{App, IconName, Key, Shortcut, TableColumn, Ui, Window};
+use drag::{Drag, Origin, Zone};
 use server::{Phase, Server};
 use std::{
     io,
@@ -24,6 +27,7 @@ use tokio::runtime::Handle;
 
 enum Event {
     Listed(usize, Request, io::Result<Listing>),
+    Candidates(usize, crate::completion::Query, Vec<std::ffi::OsString>),
     Copied {
         target: usize,
         path: PathBuf,
@@ -48,6 +52,8 @@ pub struct Browser {
     refresh_after: [Option<PathBuf>; 2],
     last_f5: Option<(usize, std::time::Instant)>,
     exit: Exit,
+    state: places::Persistence,
+    drag: Option<Drag>,
 }
 
 impl Browser {
@@ -96,6 +102,8 @@ impl Browser {
             refresh_after: [None, None],
             last_f5: None,
             exit: Exit::Open,
+            state: Default::default(),
+            drag: None,
         }
     }
 
@@ -109,8 +117,32 @@ impl Browser {
         let tx = self.tx.clone();
         let wake = ui.waker();
         self.runtime.spawn_blocking(move || {
-            let result = request.local_list();
+            let result = request.local_list(|preview| {
+                let _ = tx.send(Event::Listed(side, request.clone(), Ok(preview)));
+                wake.wake();
+            });
             let _ = tx.send(Event::Listed(side, request, result));
+            wake.wake();
+        });
+    }
+
+    fn suggest(&self, ui: &Ui<'_>, side: usize, query: crate::completion::Query) {
+        let root = match &self.panels[side].endpoint {
+            Endpoint::Demo(root) => Some(root.clone()),
+            Endpoint::Desktop => None,
+            Endpoint::Disconnected => return,
+            Endpoint::Remote(_) => {
+                if let Some(session) = self.server.as_ref().and_then(|s| s.session.as_ref()) {
+                    session.queries.send_replace(Some(query));
+                }
+                return;
+            }
+        };
+        let tx = self.tx.clone();
+        let wake = ui.waker();
+        self.runtime.spawn_blocking(move || {
+            let names = crate::local::directories(root.as_ref(), &query.parent).unwrap_or_default();
+            let _ = tx.send(Event::Candidates(side, query, names));
             wake.wake();
         });
     }
@@ -124,6 +156,7 @@ impl Browser {
     fn drain(&mut self, ui: &Ui<'_>) {
         while let Ok(event) = self.rx.try_recv() {
             match event {
+                Event::Candidates(side, q, names) => self.panels[side].completion.receive(q, names),
                 Event::Listed(side, req, result) => self.panels[side].complete(req, result),
                 Event::Copied {
                     target,
@@ -236,7 +269,8 @@ impl Browser {
         }
     }
 
-    fn copy(&mut self, ui: &mut Ui<'_>, source: usize) {
+    fn copy(&mut self, ui: &mut Ui<'_>, selection: Selection) {
+        let source = selection.source;
         if let Some(s) = &self.server {
             if s.phase == Phase::Online
                 && !s.drain
@@ -244,7 +278,7 @@ impl Browser {
                 && self.exit == Exit::Open
                 && let Some(host) = &s.resolved
             {
-                if let Err(reason) = self.queue.enqueue(&self.panels, source, host) {
+                if let Err(reason) = self.queue.enqueue(&self.panels, &selection, host) {
                     self.status = reason.into();
                 } else {
                     self.status.clear();
@@ -257,7 +291,7 @@ impl Browser {
             return;
         }
         let target = 1 - source;
-        let batch = match self.panels[source].batch(&self.panels[target]) {
+        let batch = match self.panels[source].batch_into(&self.panels[target], &selection) {
             Ok(batch) => batch,
             Err(reason) => {
                 self.status = reason.into();
@@ -307,10 +341,20 @@ struct Action {
     request: Option<Request>,
     focused: bool,
     copy: bool,
+    hover: Option<Zone>,
+    released: bool,
+    query: Option<crate::completion::Query>,
 }
 
-fn file_table(ui: &mut Ui<'_>, p: &mut Panel, width: f32) -> cpui::TableResponse {
+fn file_table(
+    ui: &mut Ui<'_>,
+    p: &mut Panel,
+    width: f32,
+    side: usize,
+    action: &mut Action,
+) -> cpui::TableResponse {
     let color = ui.theme().accent;
+    let draggable = p.ready();
     let entries = p.listing.as_ref().map_or(&[][..], |l| &l.entries[..]);
     let mut columns = vec![TableColumn::new("名称")];
     if width >= 350. {
@@ -324,8 +368,16 @@ fn file_table(ui: &mut Ui<'_>, p: &mut Panel, width: f32) -> cpui::TableResponse
         .show(|row, i| {
             let entry = &entries[i];
             let name = display(&entry.name);
+            let response = row.response();
             row.tooltip(&name);
             row.cell(|ui| {
+                if draggable {
+                    ui.drag_source(&response, || Origin { side, row: i });
+                }
+                let over = drag::target(ui, &response, Zone::Row(i), action);
+                let accepted = over
+                    && entry.kind == Kind::Directory
+                    && ui.drag_payload::<Origin>().is_some_and(|o| o.side != side);
                 let (icon, ink, suffix) = match entry.kind {
                     Kind::Directory => (IconName::Folder, color, "/"),
                     Kind::File => (IconName::File, ui.theme().foreground, ""),
@@ -333,13 +385,26 @@ fn file_table(ui: &mut Ui<'_>, p: &mut Panel, width: f32) -> cpui::TableResponse
                     Kind::Unknown => (IconName::File, ui.theme().muted, " [未知]"),
                     Kind::Unsupported => (IconName::Warning, ui.theme().danger, " [不支持]"),
                 };
-                ui.row().w_fill().gap(7).items_center().children(|ui| {
-                    ui.icon(icon).size(15).text_color(ink);
-                    ui.text(format_args!("{name}{suffix}"))
-                        .w_fill()
-                        .truncate()
-                        .text_color(ink);
-                });
+                let band = if accepted {
+                    color.alpha(0.23)
+                } else {
+                    color.alpha(0.)
+                };
+                ui.row()
+                    .w_fill()
+                    .gap(7)
+                    .items_center()
+                    .bg(band)
+                    .children(|ui| {
+                        if accepted {
+                            ui.icon(IconName::ArrowLeftRight).size(15);
+                        }
+                        ui.icon(icon).size(15).text_color(ink);
+                        ui.text(format_args!("{name}{suffix}"))
+                            .w_fill()
+                            .truncate()
+                            .text_color(ink);
+                    });
             });
             if columns.len() > 1 {
                 if entry.kind == Kind::File {
@@ -394,6 +459,10 @@ fn pane(
                 ui.heading(title);
             }
             ui.spacer();
+            if let Some(path) = places::favorites(ui, p, width) {
+                p.revert();
+                nav = Some((path, Move::Visit));
+            }
             if ui
                 .button(if p.hidden {
                     "隐藏点文件"
@@ -411,7 +480,7 @@ fn pane(
         });
         let blocked = p.loading || p.dirty();
         ui.row().gap(4).children(|ui| {
-            if remote
+            if (remote || matches!(p.endpoint, Endpoint::Desktop))
                 && ui
                     .button("起始")
                     .outline()
@@ -463,19 +532,39 @@ fn pane(
                 nav = Some((p.path().to_owned(), Move::Refresh));
             }
         });
-        ui.row().w_fill().gap(5).children(|ui| {
+        let addr = ui.row().w_fill().gap(5).children(|ui| {
+            let revert =
+                p.completion.focused && ui.input().preedit.is_empty() && ui.take_key(Key::Escape);
             let addr = ui
                 .text_input(&mut p.address)
                 .w_fill()
                 .mono()
                 .disabled(address_blocked)
                 .response();
+            drag::target(ui, &addr, Zone::Current, &mut action);
             if edit && !address_blocked {
                 ui.focus(&addr);
                 ui.select_text(&addr, 0..p.address.len());
             }
+            p.completion.focused = addr.focused() || edit;
             if addr.focused() {
                 action.focused = true;
+                if p.dirty()
+                    && ui.input().preedit.is_empty()
+                    && let Some(listing) = &p.listing
+                {
+                    p.completion
+                        .edit(&p.address, &p.home, listing, p.hidden, remote);
+                    action.query = p.completion.due(ui);
+                    if p.completion.tab && !p.completion.candidates.is_empty() {
+                        p.completion.accept(&mut p.address, 0);
+                        ui.focus(&addr);
+                        ui.select_text(&addr, p.address.len()..p.address.len());
+                        p.completion.tab = false;
+                    }
+                } else if !p.dirty() {
+                    p.completion.invalidate();
+                }
             }
             let go = ui
                 .button("跳转")
@@ -485,14 +574,55 @@ fn pane(
             if (addr.submitted() || go) && ui.input().preedit.is_empty() {
                 action.request = p.submit();
                 focus_table = action.request.is_some();
-            } else if addr.focused() && ui.key_pressed(Key::Escape) && ui.input().preedit.is_empty()
-            {
+            } else if revert {
                 p.revert();
                 focus_table = true;
             }
+            addr
         });
-        let table = file_table(ui, p, width);
+        if !p.completion.candidates.is_empty() && p.dirty() && !p.loading {
+            ui.row().w_fill().gap(4).children(|ui| {
+                for i in 0..p
+                    .completion
+                    .candidates
+                    .len()
+                    .min(if width < 440. { 2 } else { 3 })
+                {
+                    let name = &p.completion.candidates[i];
+                    if ui
+                        .button(format_args!("{name}/"))
+                        .w_fill()
+                        .small()
+                        .outline()
+                        .tooltip(name)
+                        .clicked()
+                    {
+                        p.completion.accept(&mut p.address, i);
+                        ui.focus(&addr);
+                        ui.select_text(&addr, p.address.len()..p.address.len());
+                        break;
+                    }
+                }
+            });
+        }
+        let table = file_table(ui, p, width, side, &mut action);
         let response = table.response();
+        if p.restore_scroll && !p.loading {
+            ui.set_top_row(&response, p.scroll.0, p.scroll.1);
+            p.restore_scroll = false;
+        } else if !p.restore_scroll {
+            p.scroll = ui.top_row(&response);
+        }
+        let zone = if ui
+            .input()
+            .pointer
+            .is_some_and(|(_, y)| y < response.rect().y + 33.)
+        {
+            Zone::Invalid
+        } else {
+            Zone::Current
+        };
+        drag::target(ui, &response, zone, &mut action);
         if response.focused() || response.clicked() {
             action.focused = true;
         }
@@ -505,7 +635,7 @@ fn pane(
         }
         if response.focused() && ui.input().preedit.is_empty() {
             action.copy = ui.key_pressed(Key::F5);
-            if ui.key_pressed(Key::Escape) {
+            if ui.key_pressed(Key::Escape) && !ui.is_dragging() {
                 p.revert();
                 p.selected.clear();
                 p.cursor = None;
@@ -573,6 +703,7 @@ fn pane(
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        self.save_state();
         self.queue.shutdown(&self.runtime);
         if let Some(server) = &mut self.server {
             server.shutdown(&self.runtime);
@@ -614,13 +745,28 @@ impl App for Browser {
         let available = width - 152.;
         if !self.started {
             self.started = true;
-            self.split = available / 2.;
-            self.refresh(ui, 0);
+            if self.split <= 0. {
+                self.split = available / 2.;
+            }
+            if let Some(nav) = &self.state.local {
+                let p = &mut self.panels[0];
+                let path = nav.restore(p);
+                p.address = crate::panel::address_for(&path);
+                let req = p.begin(path, Move::Refresh, p.hidden);
+                self.load(ui, 0, req);
+            } else {
+                self.refresh(ui, 0);
+            }
             if !browsing {
                 self.refresh(ui, 1);
             }
         }
-        if connected && ui.input().preedit.is_empty() && ui.take_key(Key::Tab) {
+        if ui.input().preedit.is_empty()
+            && self.panels[self.active].completion.focused
+            && ui.take_key(Key::Tab)
+        {
+            self.panels[self.active].completion.tab = true;
+        } else if connected && ui.input().preedit.is_empty() && ui.take_key(Key::Tab) {
             self.focus = Some(1 - self.active);
         }
         let focus = self.focus.take();
@@ -649,6 +795,21 @@ impl App for Browser {
                     .text_color(accent);
                 ui.heading("q-scp");
                 ui.text(self.notice).muted();
+                if !self.state.records.is_empty() {
+                    places::recovery(
+                        ui,
+                        &mut self.state,
+                        &mut self.queue,
+                        self.server.as_ref(),
+                        right,
+                    );
+                }
+                if let Some(warning) = self.state.warning() {
+                    let danger = ui.theme().danger;
+                    ui.text("状态未完整保存")
+                        .text_color(danger)
+                        .tooltip(warning);
+                }
                 ui.spacer();
                 ui.text("Ctrl+L  路径      Tab  切换      F5  复制")
                     .muted()
@@ -717,7 +878,29 @@ impl App for Browser {
             } else {
                 (&*right, &*left)
             };
-            let hint = if let Some(server) = &self.server {
+            if let Some(origin) = ui.drag_payload::<Origin>().copied()
+                && self.drag.is_none()
+            {
+                self.drag = Some(Drag::start_pair([left, right], origin));
+            }
+            let hint = if let Some(d) = &self.drag {
+                ui.drag_preview(|ui| {
+                    let verb = if d.source == 0 {
+                        "上传 →"
+                    } else {
+                        "← 下载"
+                    };
+                    ui.text(format_args!("{verb}  {}", d.caption))
+                        .w(188)
+                        .truncate();
+                });
+                let dest = d.hint([left, right], [a, b]);
+                if let Some(host) = self.server.as_ref().and_then(|s| s.resolved.as_ref()) {
+                    format!("{} · {dest}", host.address)
+                } else {
+                    dest
+                }
+            } else if let Some(server) = &self.server {
                 if connected
                     && let Some(host) = &server.resolved
                     && let Ok(path) = source.hint(dest)
@@ -760,9 +943,22 @@ impl App for Browser {
                     .text_sm();
             }
         });
+        if actions.iter().any(|a| a.released) {
+            if let Some(d) = self.drag.take() {
+                match d.finish(&self.panels, &actions) {
+                    Ok(selection) => self.copy(ui, selection),
+                    Err(reason) => self.status = reason.into(),
+                }
+            }
+        } else if !ui.is_dragging() {
+            self.drag = None;
+        }
         for (side, action) in actions.into_iter().enumerate() {
             if action.focused {
                 self.active = side;
+            }
+            if let Some(q) = action.query {
+                self.suggest(ui, side, q);
             }
             if let Some(req) = action.request {
                 self.load(ui, side, req);
@@ -779,8 +975,14 @@ impl App for Browser {
                 }
             }
         }
+        if self.panels.iter().any(|p| p.changed) {
+            self.save_state();
+            for p in &mut self.panels {
+                p.changed = false;
+            }
+        }
         if let Some(side) = pressed {
-            self.copy(ui, side);
+            self.copy(ui, Selection::selected(side, &self.panels[side]));
         }
     }
 }

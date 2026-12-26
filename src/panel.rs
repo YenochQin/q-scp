@@ -1,4 +1,4 @@
-use crate::directory::{Kind, Listing, display, resolve};
+use crate::directory::{Kind, Listing, display};
 use crate::local::{self, Batch, Root};
 use std::{
     collections::{BTreeSet, HashSet},
@@ -33,10 +33,10 @@ pub struct Request {
 }
 
 impl Request {
-    pub fn local_list(&self) -> io::Result<Listing> {
+    pub fn local_list(&self, preview: impl FnOnce(Listing)) -> io::Result<Listing> {
         match &self.endpoint {
-            Endpoint::Demo(root) => root.list(&self.path, self.hidden),
-            Endpoint::Desktop => local::desktop(&self.path, self.hidden),
+            Endpoint::Demo(root) => root.list(&self.path, self.hidden, preview),
+            Endpoint::Desktop => local::desktop(&self.path, self.hidden, preview),
             Endpoint::Remote(_) | Endpoint::Disconnected => {
                 Err(io::Error::other("远端路径不能用于本机目录请求"))
             }
@@ -50,10 +50,15 @@ pub struct Panel {
     pub listing: Option<Listing>,
     pub selected: BTreeSet<usize>,
     pub cursor: Option<usize>,
+    pub scroll: (usize, f32),
+    pub restore_scroll: bool,
+    pub completion: crate::completion::Completion,
     pub address: String,
     pub error: Option<String>,
     pub hidden: bool,
     pub loading: bool,
+    pub favorites: Vec<PathBuf>,
+    pub changed: bool,
     pub back: Vec<PathBuf>,
     pub forward: Vec<PathBuf>,
     sequence: u64,
@@ -79,9 +84,14 @@ impl Panel {
             listing: None,
             selected: BTreeSet::new(),
             cursor: None,
+            scroll: (0, 0.),
+            restore_scroll: false,
+            completion: Default::default(),
             error: None,
             hidden: false,
             loading: false,
+            favorites: vec![],
+            changed: false,
             back: vec![],
             forward: vec![],
             sequence: 0,
@@ -96,6 +106,7 @@ impl Panel {
         self.address != address_for(self.path())
     }
     pub fn revert(&mut self) {
+        self.completion.invalidate();
         self.address = address_for(self.path());
         self.error = None;
     }
@@ -103,12 +114,7 @@ impl Panel {
     pub fn submit(&mut self) -> Option<Request> {
         // Do not interpret escaped editor placeholders as filesystem names.
         let path = if self.dirty() {
-            let (base, input) = match self.address.as_str() {
-                "~" | "~/" => (self.home.as_path(), "."),
-                s if s.starts_with("~/") => (self.home.as_path(), s[2..].trim_start_matches('/')),
-                s => (self.path(), s),
-            };
-            match resolve(base, input) {
+            match crate::completion::expand(self.path(), &self.home, &self.address) {
                 Ok(path) => path,
                 Err(e) => {
                     self.error = Some(e.to_string());
@@ -122,6 +128,7 @@ impl Panel {
     }
 
     pub fn begin(&mut self, path: PathBuf, movement: Move, hidden: bool) -> Request {
+        self.completion.invalidate();
         self.sequence += 1;
         self.loading = true;
         self.error = None;
@@ -186,26 +193,33 @@ impl Panel {
             }
             self.selected.clear();
             self.cursor = None;
+            self.scroll = (0, 0.);
+            self.restore_scroll = true;
         } else if let Some(previous) = &self.listing {
-            let names: HashSet<_> = self
-                .selected
-                .iter()
-                .map(|&i| &previous.entries[i].name)
-                .collect();
-            self.selected = listing
-                .entries
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| names.contains(&e.name).then_some(i))
-                .collect();
-            self.cursor = self.cursor.and_then(|i| {
-                listing
+            // Sparse selections need only binary lookups, not a walk over the whole directory.
+            let remap = |i: usize| previous.entries.get(i).and_then(|e| listing.find(e));
+            if self.selected.len() <= listing.entries.len() / 16 {
+                self.selected = self.selected.iter().filter_map(|&i| remap(i)).collect();
+            } else {
+                let names: HashSet<_> = self
+                    .selected
+                    .iter()
+                    .map(|&i| &previous.entries[i].name)
+                    .collect();
+                self.selected = listing
                     .entries
                     .iter()
-                    .position(|e| e.name == previous.entries[i].name)
-            });
+                    .enumerate()
+                    .filter_map(|(i, e)| names.contains(&e.name).then_some(i))
+                    .collect();
+            }
+            self.cursor = self.cursor.and_then(remap);
+            self.scroll.0 = remap(self.scroll.0)
+                .unwrap_or_else(|| self.scroll.0.min(listing.entries.len().saturating_sub(1)));
+            self.restore_scroll = true;
         }
         self.hidden = req.hidden;
+        self.changed |= !listing.partial;
         self.loading = listing.partial;
         self.listing = Some(listing);
         if !edited_since_submit {
@@ -221,7 +235,11 @@ impl Panel {
             && self.error.is_none()
     }
 
-    pub fn check(&self, other: &Self) -> Result<(), &'static str> {
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    pub fn check_paths(&self, other: &Self) -> Result<(), &'static str> {
         if self.loading || other.loading {
             return Err("正在读取目录");
         }
@@ -231,6 +249,11 @@ impl Panel {
         if !self.ready() || !other.ready() {
             return Err("请刷新目录或按 Esc 返回已加载路径");
         }
+        Ok(())
+    }
+
+    pub fn check(&self, other: &Self) -> Result<(), &'static str> {
+        self.check_paths(other)?;
         if self.selected.is_empty() {
             return Err("请先选择源文件或目录");
         }
@@ -259,23 +282,74 @@ impl Panel {
         ))
     }
 
+    #[cfg(test)]
     pub fn batch(&self, other: &Self) -> Result<Batch, &'static str> {
-        self.check(other)?;
+        self.batch_into(other, &Selection::selected(0, self))
+    }
+
+    pub fn batch_into(&self, other: &Self, selection: &Selection) -> Result<Batch, &'static str> {
+        selection.validate(self, other)?;
+        let listing = other.listing.as_ref().unwrap();
+        let mut dst = listing.location.clone().ok_or("当前仅支持浏览")?;
+        if let Some(i) = selection.child {
+            dst = dst.child(&listing.entries[i])?;
+        }
         let source = self.listing.as_ref().unwrap();
         Ok(Batch {
             source: source.location.clone().ok_or("当前仅支持浏览")?,
-            destination: other
-                .listing
-                .as_ref()
-                .unwrap()
-                .location
-                .clone()
-                .ok_or("当前仅支持浏览")?,
-            entries: self
-                .selected
+            destination: dst,
+            entries: selection
+                .rows
                 .iter()
                 .map(|&i| source.entries[i].clone())
                 .collect(),
         })
+    }
+}
+
+/// Indices refer to the immutable listing version captured at drag start.
+pub struct Selection {
+    pub source: usize,
+    pub rows: Vec<usize>,
+    pub child: Option<usize>,
+}
+impl Selection {
+    pub fn selected(source: usize, p: &Panel) -> Self {
+        Self {
+            source,
+            rows: p.selected.iter().copied().collect(),
+            child: None,
+        }
+    }
+    pub fn validate(&self, src: &Panel, dst: &Panel) -> Result<(), &'static str> {
+        src.check_paths(dst)?;
+        if self.rows.is_empty()
+            || self
+                .rows
+                .iter()
+                .any(|&i| i >= src.listing.as_ref().unwrap().entries.len())
+        {
+            return Err("请选择有效的源项目");
+        }
+        if let Some(i) = self.child
+            && !dst
+                .listing
+                .as_ref()
+                .unwrap()
+                .entries
+                .get(i)
+                .is_some_and(|e| e.kind == Kind::Directory)
+        {
+            return Err("只能投放到真实目录");
+        }
+        Ok(())
+    }
+    pub fn parent(dst: &Panel, child: Option<usize>) -> PathBuf {
+        match child {
+            None => dst.path().to_owned(),
+            Some(i) => dst
+                .path()
+                .join(&dst.listing.as_ref().unwrap().entries[i].name),
+        }
     }
 }
