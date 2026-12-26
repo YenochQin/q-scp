@@ -18,9 +18,9 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "packaging/linux"
 TARGET = ROOT / "target"
-DIST = TARGET / "dist"
 TRIPLE = "x86_64-unknown-linux-gnu"
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+DIST = ROOT / "target/dist" / VERSION
 NAME = f"q-scp-{VERSION}-linux-x86_64"
 ARCH_VERSION = VERSION.replace("-rc.", "rc")
 EPOCH = int(os.environ.get("SOURCE_DATE_EPOCH", time.time()))

@@ -1,4 +1,4 @@
-# q-scp 0.3.0-rc.1 用户指南
+# q-scp 0.3.0-rc.2 用户指南
 
 q-scp 是 Linux 双栏文件管理器。左栏为本机，右栏为 SSH 服务器。默认使用 SFTP，可选 rsync。只提供复制，源文件保留。以下终端示例使用 fish。
 
@@ -13,7 +13,7 @@ q-scp 是 Linux 双栏文件管理器。左栏为本机，右栏为 SSH 服务�
 在含有软件包的目录执行以下命令。pacman 会解析依赖。
 
 ```fish
-sudo pacman -U ./q-scp-0.3.0rc1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./q-scp-0.3.0rc2-1-x86_64.pkg.tar.zst
 q-scp --check
 q-scp
 ```
@@ -25,8 +25,8 @@ q-scp
 可先用 `uname -m` 和 `getconf GNU_LIBC_VERSION` 检查环境。已解压时从第三行开始执行。直接运行无需 Python。
 
 ```fish
-tar -xzf q-scp-0.3.0-rc.1-linux-x86_64.tar.gz
-cd q-scp-0.3.0-rc.1-linux-x86_64
+tar -xzf q-scp-0.3.0-rc.2-linux-x86_64.tar.gz
+cd q-scp-0.3.0-rc.2-linux-x86_64
 ./bin/q-scp --check
 ./bin/q-scp
 ```

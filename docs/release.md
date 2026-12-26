@@ -1,15 +1,15 @@
 # M6 · Linux 发布候选验证
 
-本地候选版本为 **0.3.0-rc.1**，Arch 软件包版本为 **0.3.0rc1-1**。本次范围为本地构建、安装和回归验证。未上传软件包、创建外部 Release 或修改系统安装。面向使用者的说明见[用户指南](user-guide.md)和[问题清单](known-issues.md)。
+本地候选版本为 **0.3.0-rc.2**，Arch 软件包版本为 **0.3.0rc2-1**。本次范围为本地构建、安装和回归验证。未上传软件包、创建外部 Release 或修改系统安装。面向使用者的说明见[用户指南](user-guide.md)和[问题清单](known-issues.md)。
 
 ## 交付物
 
-运行打包命令后在仓库的 `target/dist/` 中取得下列文件。该目录属于构建输出，执行 `cargo clean` 前请另存需要保留的文件。
+运行打包命令后在仓库的 `target/dist/0.3.0-rc.2/` 中取得下列文件。该目录属于构建输出，执行 `cargo clean` 前请另存需要保留的文件。
 
 | 文件 | 用途 |
 |---|---|
-| `q-scp-0.3.0-rc.1-linux-x86_64.tar.gz` | 解压运行或使用 install.py 安装到当前用户，含安装说明 |
-| `q-scp-0.3.0rc1-1-x86_64.pkg.tar.zst` | Arch/CachyOS 本机包，含桌面入口、图标、文档和第三方声明 |
+| `q-scp-0.3.0-rc.2-linux-x86_64.tar.gz` | 解压运行或使用 install.py 安装到当前用户，含安装说明 |
+| `q-scp-0.3.0rc2-1-x86_64.pkg.tar.zst` | Arch/CachyOS 本机包，含桌面入口、图标、文档和第三方声明 |
 | `PKGBUILD` | 供 makepkg 使用，引用同一目录的压缩包并锁定其摘要 |
 | `SHA256SUMS` | 对比三项产物的完整性，不提供发布者身份认证 |
 
@@ -27,7 +27,11 @@
 
 ELF 动态链接项为 libgcc_s、libm、libc 及系统加载器。readelf 显示 atan2f 和 acosf 引用 GLIBC_2.43，因而此二进制包要求 glibc 2.43 或更高版本。图形相关库还会在运行时加载。只实测了上述系统，未在更老的 glibc、其他 CPU 架构或其他发行版上验证。
 
-## 验收证据
+## RC.2 增量
+
+新增服务器配置主页、可选 SSH 别名导入、多连接标签、本地与远端初始目录和字体偏好。打包输出按版本分目录，保留 RC.1 旧包。详细变更及测试见[验证记录](validation.md)。
+
+## RC.1 验收证据
 
 | 检查 | 结果及边界 |
 |---|---|
@@ -50,7 +54,7 @@ cargo fetch --locked --target x86_64-unknown-linux-gnu
 cargo fmt --check
 cargo clippy --locked --offline --all-targets -- -D warnings
 cargo test --release --locked --offline --all-targets -- --include-ignored
-env SOURCE_DATE_EPOCH=1798288422 python3 scripts/package.py --arch
+env SOURCE_DATE_EPOCH=1798290415 python3 scripts/package.py --arch
 python3 scripts/verify-release.py --desktop
 ```
 

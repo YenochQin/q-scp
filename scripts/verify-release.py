@@ -14,8 +14,8 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST = ROOT / "target/dist"
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+DIST = ROOT / "target/dist" / VERSION
 NAME = f"q-scp-{VERSION}-linux-x86_64"
 ARCH = DIST / f"q-scp-{VERSION.replace('-rc.', 'rc')}-1-x86_64.pkg.tar.zst"
 
