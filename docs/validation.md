@@ -196,3 +196,41 @@ Linux Release 全量回归通过 60 项，0 失败，0 跳过。主程序 55 项
 - **旧版状态**　忽略历史传输偏好，重新保存时不再写出该字段。旧版目录暂存记录经序列化往返后仍要求先核对。核对不修改原目标，用户确认重试和覆盖后才以 SFTP 从头复制，旧暂存目录中的文件保持原样。
 
 本次运行范围为 Linux。macOS ARM64 和 Windows 11 x64 在开发计划中采用同一协议，仍需分别完成本机平台适配及原生验收。
+
+<a id="m7"></a>
+
+## M7 · 三平台接口与构建验证
+
+基线为 `129cbba`，保留 0.3.0-rc.3 的 60 项 Linux 测试。验证主机为 Linux x86_64，使用 rustc 1.100.0、仓库锁定依赖及两个额外 Rust 目标的标准库。未变更发布版本或重打安装包。
+
+| 目标 | 基线主程序检查 | M7 结果 | 原生验收边界 |
+|---|---|---|---|
+| Linux x86_64 | 60 项回归通过 | 两轮 Release 全量回归各 68 项通过，0 失败，0 跳过。主程序 63 项、CLI 2 项、CPUI 2 项、SFTP 集成 1 项 | 在隔离 KWin 桌面运行独立窗口和主程序，完成真实 SFTP 往返 |
+| macOS ARM64 | 5 个错误，涉及 `openat2`、`ResolveFlags` 和 `O_PATH` | 全目标类型检查和 Clippy 通过 | 尚未用 Apple SDK 链接及在 Apple Silicon 上绘制窗口。M7 保留此验收项，APFS 和隔离目录演示留给 M8 |
+| Windows 11 x64 | 41 个错误，涉及 Unix 文件描述符、权限、元数据和文件系统调用 | MSVC x64 全目标类型检查和 Clippy 通过 | 待原生构建、执行盘符及 UNC 测试并在 Windows 11 上验收 T26–T28。Windows Server 构建任务只能覆盖其中一部分 |
+
+### Linux 新增验证
+
+- 保持 Unix 原始文件名字节和反斜杠。验证远端默认目录、路径补全拆分、子项拼接、临时名替换、导航恢复及父目录校验。
+- 以目录句柄操作本机子项，拒绝链接和复合名称。测试在暂存后创建同名目标，独占提交必须失败并保留原内容。替换父目录后核对身份变化，旧句柄仅作用于旧目录。
+- Linux 目录身份保留旧 JSON 数组格式，其他平台单独标记身份。恢复记录校验平台来源。Mac 本机下载暂时串行调度，等待逐卷名称等价验证。
+- 首轮全量测试发现状态目录关闭后立即重开时偶发锁占用。增加复制文件描述符仍存活时的回归用例，锁持有者退出时显式解锁，状态写入线程先完成退出。连续两轮完整复测通过。
+
+独立窗口 `examples/platform_window.rs` 不加载用户配置或发起 SSH 连接。在 Linux 虚拟 Wayland 会话中观察到窗口标题、缓冲区提交、非空绘制回调和正常退出。主程序使用临时 HOME、XDG、桌面启动项和测试专用 OpenSSH 服务，复用 `scripts/verify-release.py` 的 CLI 与桌面检查。验证了无 ssh 首帧、X11 窗口、勾选导入且保留原配置、服务器卡片、两端默认目录、强制 SFTP 上传下载及 SHA-256 一致性。
+
+### 复核命令与构建任务
+
+以下命令用于已装好两个目标标准库的 Linux 测试机。全量测试需要前文列出的独立 OpenSSH 测试环境。
+
+```fish
+cargo fmt --check
+cargo check --locked --offline --all-targets
+cargo clippy --locked --offline --all-targets -- -D warnings
+cargo test --release --locked --offline --all-targets -- --include-ignored
+for target in aarch64-apple-darwin x86_64-pc-windows-msvc
+    env MACOSX_DEPLOYMENT_TARGET=13.0 cargo check --locked --offline --target $target --all-targets
+    env MACOSX_DEPLOYMENT_TARGET=13.0 cargo clippy --locked --offline --target $target --all-targets -- -D warnings
+end
+```
+
+[平台工作流](../.github/workflows/platforms.yml)分开运行 Linux 常规检查、Apple Silicon 窗口和主程序构建、Windows x64 构建与测试。Apple 任务检查运行架构，独立窗口必须产生绘制回调并在一分钟内正常退出。即使窗口失败也保留主程序构建诊断。当前仓库没有远程地址，本次只在本地解析了工作流，未触发托管任务。跨目标检查不含链接、原生测试或桌面运行。

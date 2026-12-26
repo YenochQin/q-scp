@@ -90,7 +90,7 @@ fn untrusted_input_never_becomes_ssh_options_or_child_paths() {
             ..Default::default()
         };
         t.validate().unwrap();
-        let cmd = t.command(false);
+        let cmd = t.command(false).unwrap();
         let args: Vec<_> = cmd
             .as_std()
             .get_args()

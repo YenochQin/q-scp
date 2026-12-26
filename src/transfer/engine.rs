@@ -3,7 +3,7 @@ use super::{
     io::{self, Children, Folder, Side, Stream, uncertain},
 };
 use crate::{
-    directory::{Entry, Identity, Kind, display},
+    directory::{Entry, Kind, display},
     remote::Transport,
     state::{Checkpoint, Record, Ticket},
 };
@@ -171,8 +171,8 @@ impl Worker<'_> {
         } else {
             &self.plan.dst
         };
-        let file = io::local_dir(parent(local))?;
-        if Identity::from(&file.metadata()?) != self.plan.local_id {
+        let dir = crate::platform::pin(parent(local))?;
+        if dir.identity()? != self.plan.local_id {
             return Err(Error::other("本机目录已更换，请重新选择"));
         }
         Ok(())
@@ -302,8 +302,8 @@ impl Worker<'_> {
             match frame.children.next() {
                 Ok(Some(child)) => {
                     next = Some(Item {
-                        src: frame.item.src.join(&child),
-                        dst: frame.item.dst.join(child),
+                        src: self.plan.source_space().join(&frame.item.src, &child),
+                        dst: self.plan.target_space().join(&frame.item.dst, &child),
                     })
                 }
                 Ok(None) => {
@@ -394,9 +394,13 @@ impl Worker<'_> {
                     return Ok(Permit::Skip);
                 }
                 Decision::KeepBoth => {
-                    item.dst = numbered(dst, &item.dst, from.kind == Kind::Directory, || {
-                        self.check()
-                    })?;
+                    item.dst = numbered(
+                        self.plan.target_space(),
+                        dst,
+                        &item.dst,
+                        from.kind == Kind::Directory,
+                        || self.check(),
+                    )?;
                     if item.src == self.plan.src {
                         self.report.destination = item.dst.clone();
                         self.progress.destination = item.dst.clone();
@@ -500,9 +504,10 @@ impl Worker<'_> {
             return Err(Error::other("源文件已变化"));
         }
         let random = getrandom::u64().map_err(|_| Error::other("无法生成临时文件名"))?;
-        let temp = item
-            .dst
-            .with_file_name(format!(".q-scp-{random:016x}.part"));
+        let temp = self
+            .plan
+            .target_space()
+            .replace_name(&item.dst, OsStr::new(&format!(".q-scp-{random:016x}.part")));
         self.check()?;
         let mut checkpoint = Checkpoint {
             review_required: false,
@@ -635,6 +640,7 @@ impl Worker<'_> {
 }
 
 fn numbered(
+    space: crate::paths::Space,
     dir: &Folder<'_>,
     path: &Path,
     is_dir: bool,
@@ -654,7 +660,7 @@ fn numbered(
             candidate.push(ext);
         }
         if dir.stat(&candidate)?.is_none() {
-            return Ok(path.with_file_name(candidate));
+            return Ok(space.replace_name(path, &candidate));
         }
     }
     Err(Error::other("无法找到空闲文件名"))

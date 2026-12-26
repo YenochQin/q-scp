@@ -108,7 +108,10 @@ impl Drag {
         };
         let dst = panels[1 - self.source];
         let src = panels[self.source].listing.as_ref().unwrap();
-        let path = Selection::parent(dst, child).join(&src.entries[self.rows[0]].name);
+        let path = dst.space().join(
+            &Selection::parent(dst, child),
+            &src.entries[self.rows[0]].name,
+        );
         let verb = if self.source == 0 {
             "上传 →"
         } else {

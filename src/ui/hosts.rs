@@ -47,7 +47,7 @@ pub(super) struct Hosts {
 
 impl Hosts {
     pub fn load(&mut self, dir: Option<PathBuf>) {
-        self.ssh_dir = std::env::home_dir().map(|h| h.join(".ssh"));
+        self.ssh_dir = crate::platform::ssh_dir();
         let Some(dir) = dir else {
             self.error = "未找到用户配置目录".into();
             return;

@@ -72,6 +72,13 @@ pub fn address_for(path: &Path) -> String {
 }
 
 impl Panel {
+    pub fn space(&self) -> crate::paths::Space {
+        crate::paths::Space::for_remote(matches!(
+            self.endpoint,
+            Endpoint::Remote(_) | Endpoint::Disconnected
+        ))
+    }
+
     pub fn new(root: Root) -> Self {
         Self::at(Endpoint::Demo(root), "/".into())
     }
@@ -106,7 +113,7 @@ impl Panel {
         let previous = nav
             .map(|v| v.restore(self))
             .unwrap_or_else(|| self.home.clone());
-        let Some(path) = crate::profiles::initial_path(&self.home, configured) else {
+        let Some(path) = crate::profiles::initial_path(self.space(), &self.home, configured) else {
             return previous;
         };
         if path != previous {
@@ -132,7 +139,7 @@ impl Panel {
     pub fn submit(&mut self) -> Option<Request> {
         // Do not interpret escaped editor placeholders as filesystem names.
         let path = if self.dirty() {
-            match crate::completion::expand(self.path(), &self.home, &self.address) {
+            match self.space().expand(self.path(), &self.home, &self.address) {
                 Ok(path) => path,
                 Err(e) => {
                     self.error = Some(e.to_string());
@@ -282,7 +289,7 @@ impl Panel {
         self.check(other)?;
         let i = *self.selected.first().unwrap();
         let entry = &self.listing.as_ref().unwrap().entries[i];
-        let path = other.path().join(&entry.name);
+        let path = other.space().join(other.path(), &entry.name);
         let example = if self.selected.len() > 1 {
             "首项 "
         } else {
@@ -300,7 +307,7 @@ impl Panel {
         ))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn batch(&self, other: &Self) -> Result<Batch, &'static str> {
         self.batch_into(other, &Selection::selected(0, self))
     }
@@ -366,8 +373,8 @@ impl Selection {
         match child {
             None => dst.path().to_owned(),
             Some(i) => dst
-                .path()
-                .join(&dst.listing.as_ref().unwrap().entries[i].name),
+                .space()
+                .join(dst.path(), &dst.listing.as_ref().unwrap().entries[i].name),
         }
     }
 }

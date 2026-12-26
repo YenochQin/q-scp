@@ -2,7 +2,7 @@
 
 **Rust + CPUI · 双栏远程文件管理器 · 三平台统一 SFTP**
 
-本文用于开发、评审和验收。M0–M6 为 Linux 开发基线，实际实现和测试范围见[验证记录](docs/validation.md)与[发布报告](docs/release.md)。M7–M12 为拟议的 macOS ARM64 适配阶段，尚未实施。Windows 11 x64 为后续适配目标，见第 14 节。未实测的交互参数、版本安排和性能目标仍为建议值。
+本文用于开发、评审和验收。M0–M6 为 Linux 开发基线，实际实现和测试范围见[验证记录](docs/validation.md)与[发布报告](docs/release.md)。M7 已接入三平台接口，Apple Silicon 原生窗口验收待完成。M8–M12 为 macOS ARM64 后续阶段，Windows 11 x64 的范围见第 14 节。未实测的交互参数、版本安排和性能目标仍为建议值。
 
 ## 1. 产品目标与范围
 
@@ -290,7 +290,9 @@ Linux、macOS ARM64 和 Windows 11 x64 统一使用 SSH 的 SFTP 子系统。Lin
 
 M0 的主要判断是目标服务器能否无交互连接、CPUI 在目标桌面能否稳定完成文件管理交互。M1 使用本机目录只验证界面和规则。M2、M3 必须经过真实 SSH/SFTP 环境验收。
 
-### 10.1 macOS ARM64 后续阶段（待实施）
+### 10.1 三平台接口与 macOS ARM64 后续阶段
+
+M7 以 `129cbba` 的 Linux 版为回归基线。Linux、macOS ARM64 和 Windows x64 的全部 Rust 目标通过类型检查，Linux 完成全量回归和桌面验证。已建立[原生构建任务](.github/workflows/platforms.yml)。**M7 尚待 Apple Silicon 实际运行独立 CPUI 窗口并记录主程序原生构建结果。** 详见[阶段验证记录](docs/validation.md#m7)。
 
 | 阶段 | 工作内容 | 退出条件 | 估算人日 |
 |---|---|---|---:|
@@ -377,19 +379,19 @@ M0 的主要判断是目标服务器能否无交互连接、CPUI 在目标桌面
 
 首轮面向 Apple Silicon，目标三元组为 `aarch64-apple-darwin`，建议以 macOS 13 为最低部署目标。Intel Mac、Universal 2 和 Mac App Store 暂不纳入首轮范围。优先保持现有双栏、服务器主页、多连接标签、默认目录、收藏、传输队列和恢复记录的行为。
 
-[Rust 平台文档](https://doc.rust-lang.org/rustc/platform-support/apple-darwin.html)列出 ARM64 原生目标和 SDK 要求。[CPUI 0.4.3 的平台表](https://docs.rs/crate/cpui/0.4.3/source/README.md)将 macOS 13 列为已验证平台。对 q-scp 0.3.0-rc.2 已在 Linux 上解析锁定的 Apple 目标依赖树，可见 AppKit、Core Graphics、Core Text 和 AccessKit 的 macOS 依赖。**尚未完成 q-scp 的 macOS 编译、链接、原生窗口、文件往返或安装验证。** 最低支持版本在 T18、T25 实测后确定。
+[Rust 平台文档](https://doc.rust-lang.org/rustc/platform-support/apple-darwin.html)列出 ARM64 原生目标和 SDK 要求。[CPUI 0.4.3 的平台表](https://docs.rs/crate/cpui/0.4.3/source/README.md)将 macOS 13 列为已验证平台。对 q-scp 0.3.0-rc.2 已在 Linux 上解析锁定的 Apple 目标依赖树，可见 AppKit、Core Graphics、Core Text 和 AccessKit 的 macOS 依赖。M7 已在 Linux 上完成 Apple 目标的 `cargo check` 与 Clippy。macOS 原生链接、窗口、文件往返和安装验证待完成。最低支持版本在 T18、T25 实测后确定。
 
 ### 13.2 平台边界与本机文件操作
 
-保持单仓库和同一套 Rust + CPUI 应用。建议在 `src/platform/` 集中使用 `#[cfg(target_os = "linux")]` 与 `#[cfg(target_os = "macos")]` 选择实现。面板、SSH 会话、任务计划、冲突决策、取消和重试共用现有代码。平台接口返回可验证的目录身份、能力和明确错误。
+保持单仓库和同一套 Rust + CPUI 应用。`src/platform/` 选择目录句柄、文件提交、环境、SSH 进程与状态存储实现。`src/paths.rs` 区分本机和 SFTP 路径。面板、SSH 会话、任务计划、冲突决策、取消和重试共用现有代码。平台接口返回可验证的目录身份、能力和明确错误。
 
-| 现有入口 | 需要处理的差异 | 计划实现 |
+| 现有入口 | M7 接入情况 | 后续验收重点 |
 |---|---|---|
-| `src/local.rs`、`src/transfer/io.rs` | Linux 使用 `openat2`、`ResolveFlags`、`O_PATH` 及 `/proc/self/fd` | Linux 保留现有保护。Mac 以目录句柄为锚点，逐分量使用 `openat` 和禁止跟随链接的标志，按句柄列目录并执行相对操作。复核设备号、inode 和父目录身份 |
-| 同目录暂存与提交 | 新建与授权替换需要不同语义 | 优先验证锁定的 rustix 将 `RenameFlags::NOREPLACE` 映射到 Apple 的 `RENAME_EXCL`。实测目标已存在、授权替换和跨卷失败。能力不足时停止该项 |
-| `src/state.rs`、`src/profiles.rs` | 目录所有者检查依赖 `/proc/self`，Linux 位置采用 XDG | 通过有效用户 ID 核对所有者。Mac 默认在 `~/Library/Application Support/q-scp/` 下分开存放配置与状态，复用原子写入、独占锁和私有权限。保留用户明确指定的目录覆盖 |
-| `src/main.rs`、`src/dependencies.rs` | 当前以 Wayland/X11 环境变量判断是否可启动 | Mac 由原生窗口后端启动，更新 `--check`、缺失依赖和访问权限提示，命令行检查不连接服务器 |
-| `src/remote/ssh.rs`、`src/remote.rs` | Finder 的 SSH 和 Agent 环境可能与终端不同 | 验证 OpenSSH 参数、SFTP 子系统握手、取消和进程回收 |
+| `src/local.rs`、`src/transfer/io.rs` | Linux 传输使用 `openat2`，Mac 使用 `O_NOFOLLOW_ANY`，共享按句柄列目录及相对操作。`/proc/self/fd` 仅用于 Linux 隔离演示 | 在 Mac 原生卷验证禁止跟随链接、设备号、inode 和父目录身份。M8 补齐隔离演示的根目录及挂载边界 |
+| 同目录暂存与提交 | 独占提交使用 `RenameFlags::NOREPLACE`，授权替换使用同目录 `renameat` | 在 Apple 文件系统验证 `RENAME_EXCL` 的行为。实测目标已存在、授权替换和跨卷失败。能力不足时停止该项 |
+| `src/state.rs`、`src/profiles.rs` | 以有效用户 ID 核对所有者。Linux 使用 XDG，Mac 默认在 `~/Library/Application Support/q-scp/` 下分设 config 和 state，支持绝对 XDG 路径覆盖 | 验证受限目录、原子写入、独占锁及私有权限 |
+| `src/main.rs`、`src/dependencies.rs` | 仅 Linux 预检 Wayland/X11 环境变量，其他平台交由原生后端创建窗口 | 验证 Finder 启动及访问权限提示，命令行检查不连接服务器 |
+| `src/remote/ssh.rs`、`src/remote.rs` | SSH 探测和启动共用绝对路径解析，Mac 增加 /usr/bin 回退 | 对照 Finder 和终端的 Agent，验证 OpenSSH 参数、SFTP 握手、取消和进程回收 |
 
 演示模式继续限制在两个独立根目录内。逐级拒绝越界、符号链接和不允许的跨挂载访问，并在发布最终名称前复核。普通浏览允许进入用户有权访问的外置卷。禁止用先检查存在性再普通重命名的方式模拟独占提交。
 
@@ -409,10 +411,11 @@ M0 的主要判断是目标服务器能否无交互连接、CPUI 在目标桌面
 
 ### 13.5 构建、回归与分发
 
-在 Apple Silicon Mac 或 macOS ARM64 CI 上安装 Rust 和带 macOS SDK 的 Xcode 命令行工具。M7 先记录编译阻塞项，M8 起执行下列原生检查。Linux 专用的 sshd 路径、故障注入脚本、`/proc` 内存统计及 KWin 验证分别保留 Linux 测试，并为 Mac 建立等价用例。
+在 Apple Silicon Mac 或 macOS ARM64 CI 上安装 Rust 和带 macOS SDK 的 Xcode 命令行工具。M7 先运行独立窗口、编译主程序并记录阻塞项，M8 继续原生 Release 验证。Linux 专用的 sshd 路径、故障注入脚本、`/proc` 内存统计及 KWin 验证分别保留 Linux 测试，并为 Mac 建立等价用例。
 
 ```fish
-env MACOSX_DEPLOYMENT_TARGET=13.0 cargo check --locked --target aarch64-apple-darwin
+env MACOSX_DEPLOYMENT_TARGET=13.0 cargo run --locked --target aarch64-apple-darwin --example platform_window
+env MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --target aarch64-apple-darwin --bin q-scp
 env MACOSX_DEPLOYMENT_TARGET=13.0 cargo test --locked --target aarch64-apple-darwin --all-targets
 env MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release --target aarch64-apple-darwin
 file target/aarch64-apple-darwin/release/q-scp
@@ -422,9 +425,9 @@ file target/aarch64-apple-darwin/release/q-scp
 
 在 `packaging/macos/` 下维护应用包元数据、图标和打包流程。内部试用先交付 `q-scp.app`，随后验证 `.dmg` 安装。面向外部用户分发前，按 Apple 的 [Developer ID](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) 和[公证流程](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)完成签名、公证、票据附加与 Gatekeeper 检查。签名凭据不进入仓库。未授权覆盖、路径漂移、恢复误写、隐藏失败或误报成功均阻止发布。
 
-## 14. Windows 11 x64 适配边界（待实施）
+## 14. Windows 11 x64 适配边界
 
-目标为 `x86_64-pc-windows-msvc`。Windows 客户端使用系统 OpenSSH Client 与同一套 SFTP 任务引擎，不依赖 WSL、额外的 Unix 工具或远端 Shell。当前尚未完成 Windows 原生构建和实机验收。
+目标为 `x86_64-pc-windows-msvc`。Windows 客户端使用系统 OpenSSH Client 与同一套 SFTP 任务引擎，不依赖 WSL、额外的 Unix 工具或远端 Shell。M7 已接入本机盘符和 UNC 路径、远端斜杠路径、目录只读浏览、系统 ssh.exe 发现及 APPDATA、LOCALAPPDATA 位置选择。Windows 传输和私有状态写入保持禁用，待实现句柄身份复核、重解析点防护、ACL 和安全提交。Windows 原生构建及 Windows 11 实机验收待完成。
 
 | 用例 | 实施与验证要求 |
 |---|---|

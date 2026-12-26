@@ -1,3 +1,4 @@
+#![cfg(target_os = "linux")]
 //! A real SSH exchange over pipes. No listener, user config, agent, or host database.
 mod support;
 use futures_util::StreamExt;

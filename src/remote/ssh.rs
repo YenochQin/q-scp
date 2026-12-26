@@ -1,5 +1,5 @@
 //! Both browsing and file transfer request only the SSH SFTP subsystem.
-use std::{io, path::PathBuf, process::Stdio, time::Duration};
+use std::{io, process::Stdio, time::Duration};
 use tokio::{
     io::AsyncReadExt,
     process::{ChildStderr, Command},
@@ -13,7 +13,7 @@ pub struct Target {
     pub port: String,
     #[cfg(test)]
     #[serde(skip)]
-    pub config: Option<PathBuf>,
+    pub config: Option<std::path::PathBuf>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash)]
@@ -88,10 +88,9 @@ impl Target {
         Ok(())
     }
 
-    pub fn command(&self, describe: bool) -> Command {
-        let mut cmd = Command::new("ssh");
-        cmd.kill_on_drop(true)
-            .env("LC_ALL", "C")
+    pub fn command(&self, describe: bool) -> Result<Command, Failure> {
+        let mut cmd = crate::platform::ssh_command().ok_or(Failure::Missing)?;
+        cmd.env("LC_ALL", "C")
             .env("SSH_ASKPASS_REQUIRE", "never")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -127,12 +126,12 @@ impl Target {
             cmd.arg("-G");
         }
         cmd.args(["-s", "--", &self.host, "sftp"]);
-        cmd
+        Ok(cmd)
     }
 
     pub async fn resolve(&self) -> Result<Config, Failure> {
         self.validate()?;
-        let out = timeout(Duration::from_secs(12), self.command(true).output())
+        let out = timeout(Duration::from_secs(12), self.command(true)?.output())
             .await
             .map_err(|_| Failure::Timeout)?
             .map_err(|e| {
@@ -150,11 +149,6 @@ impl Target {
         let user = get("user ").ok_or(Failure::Config)?;
         let host = get("hostname ").ok_or(Failure::Config)?;
         let port = get("port ").ok_or(Failure::Config)?;
-        let agent = match get("identityagent ") {
-            Some("none") => None,
-            None | Some("SSH_AUTH_SOCK") => std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from),
-            Some(path) => Some(PathBuf::from(path)),
-        };
         let address = if host.contains(':') {
             format!("{user}@[{host}]:{port}")
         } else {
@@ -166,7 +160,7 @@ impl Target {
                 address,
             },
             proxy: get("proxyjump ").is_some() || get("proxycommand ").is_some(),
-            missing_agent: agent.is_some_and(|p| p.is_absolute() && !p.exists()),
+            missing_agent: crate::platform::agent_missing(get("identityagent ")),
         })
     }
 }

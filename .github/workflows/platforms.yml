@@ -1,0 +1,47 @@
+name: Desktop platform checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  apple-silicon:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify ARM64 host and SDK
+        run: |
+          test "$(uname -m)" = arm64
+          rustc -vV
+          xcrun --show-sdk-version
+      - name: Build independent CPUI probe
+        run: cargo build --locked --target aarch64-apple-darwin --example platform_window
+      - name: Require a paint callback and normal exit
+        timeout-minutes: 1
+        run: target/aarch64-apple-darwin/debug/examples/platform_window
+      - name: Build main executable
+        if: success() || failure()
+        run: |
+          cargo build --locked --target aarch64-apple-darwin --bin q-scp
+          file target/aarch64-apple-darwin/debug/q-scp
+          target/aarch64-apple-darwin/debug/q-scp --version
+      - name: Run portable tests
+        if: success() || failure()
+        run: cargo test --locked --target aarch64-apple-darwin --all-targets
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustc -vV
+      - run: cargo build --locked --target x86_64-pc-windows-msvc --bin q-scp
+      - run: cargo test --locked --target x86_64-pc-windows-msvc --all-targets
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --all-targets

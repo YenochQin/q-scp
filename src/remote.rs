@@ -113,7 +113,7 @@ impl Transport {
         let mut child = config
             .identity
             .target
-            .command(false)
+            .command(false)?
             .spawn()
             .map_err(|_| Failure::Missing)?;
         let diagnostics = tokio::spawn(ssh::diagnose(child.stderr.take().unwrap(), config));
@@ -132,7 +132,7 @@ impl Transport {
                 .canonicalize(".")
                 .await
                 .map_err(|_| Failure::Subsystem)?;
-            if !home.is_absolute() || home.as_os_str().as_encoded_bytes().contains(&0) {
+            if !crate::paths::Space::Sftp.valid(&home) {
                 return Err(Failure::Subsystem);
             }
             Ok((sftp, home))
@@ -167,12 +167,7 @@ impl Transport {
     }
 
     pub async fn finish(mut self) -> Option<Failure> {
-        if timeout(Duration::from_millis(500), self.child.wait())
-            .await
-            .is_err()
-        {
-            let _ = self.child.kill().await;
-        }
+        crate::platform::reap(&mut self.child).await;
         match timeout(Duration::from_secs(1), &mut self.diagnostics).await {
             Ok(result) => result.ok().flatten(),
             Err(_) => {
@@ -209,7 +204,7 @@ pub(crate) fn child_name(path: &Path) -> io::Result<bool> {
     match bytes {
         b"." | b".." => Ok(false),
         b"" => Err(io::Error::other("服务端返回空文件名")),
-        _ if bytes.contains(&b'/') || bytes.contains(&0) => {
+        _ if !crate::paths::representable(path) || bytes.contains(&b'/') || bytes.contains(&0) => {
             Err(io::Error::other("服务端返回非法子路径"))
         }
         _ => Ok(true),
@@ -264,7 +259,7 @@ async fn list(sftp: &Sftp, req: &Request, output: &Output) -> Result<io::Result<
         .map_err(|_| Failure::Disconnected)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
 async fn suggest(sftp: &Sftp, mut edits: watch::Receiver<Option<Query>>, output: &Output) {

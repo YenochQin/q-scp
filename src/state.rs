@@ -7,10 +7,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
-    fs::{self, File},
+    fs,
     io::{self, Error, ErrorKind},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -31,12 +30,6 @@ pub mod path {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
         OsString::deserialize(d).map(PathBuf::from)
     }
-}
-
-fn valid(p: &Path) -> bool {
-    p.is_absolute()
-        && !p.as_os_str().as_encoded_bytes().contains(&0)
-        && !p.components().any(|c| matches!(c, Component::ParentDir))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -71,11 +64,12 @@ impl Navigation {
         })
     }
     pub fn restore(&self, p: &mut Panel) -> PathBuf {
+        let space = p.space();
         let paths = |items: &[OsString]| {
             items
                 .iter()
                 .map(PathBuf::from)
-                .filter(|v| valid(v))
+                .filter(|v| space.valid(v))
                 .collect()
         };
         p.back = paths(&self.back);
@@ -85,7 +79,11 @@ impl Navigation {
         p.scroll = self.scroll;
         p.restore_scroll = true;
         let path = PathBuf::from(&self.path);
-        if valid(&path) { path } else { p.home.clone() }
+        if space.valid(&path) {
+            path
+        } else {
+            p.home.clone()
+        }
     }
 }
 
@@ -148,16 +146,17 @@ impl Record {
 
     fn valid(&self) -> bool {
         let p = &self.plan;
-        p.host.target.validate().is_ok()
-            && valid(&p.home)
-            && valid(&p.src)
-            && valid(&p.dst)
+        p.local_id.native()
+            && p.host.target.validate().is_ok()
+            && crate::paths::Space::Sftp.valid(&p.home)
+            && p.source_space().valid(&p.src)
+            && p.target_space().valid(&p.dst)
             && p.src.file_name() == Some(p.entry.name.as_os_str())
             && p.dst.file_name().is_some()
             && self.current.as_ref().is_none_or(|c| {
-                valid(&c.source)
-                    && valid(&c.destination)
-                    && valid(&c.temporary)
+                p.source_space().valid(&c.source)
+                    && p.target_space().valid(&c.destination)
+                    && p.target_space().valid(&c.temporary)
                     && c.source.starts_with(&p.src)
                     && c.destination.starts_with(&p.dst)
                     && c.temporary.parent() == c.destination.parent()
@@ -226,7 +225,7 @@ pub struct Store {
     pub writer: Writer,
     failed: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
-    _lock: File,
+    _lock: crate::platform::PrivateLock,
 }
 pub struct Loaded {
     pub store: Store,
@@ -235,25 +234,13 @@ pub struct Loaded {
 }
 impl Store {
     pub fn open() -> io::Result<Loaded> {
-        let state = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|v| v.is_absolute())
-            .or_else(|| std::env::home_dir().map(|h| h.join(".local/state")))
-            .ok_or_else(|| Error::other("没有可用的用户状态目录"))?;
-        Self::at(state.join("q-scp"))
+        Self::at(
+            crate::platform::state_dir().ok_or_else(|| Error::other("没有可用的用户状态目录"))?,
+        )
     }
     pub fn at(dir: PathBuf) -> io::Result<Loaded> {
-        private_dir(&dir)?;
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(dir.join(".lock"))?;
-        lock.try_lock()
-            .map_err(|_| Error::other("状态目录已被其他实例占用"))?;
+        let lock =
+            crate::platform::PrivateLock::acquire(&dir, ".lock", "状态目录已被其他实例占用")?;
         let mut interrupted = Vec::new();
         let mut settings = Settings::default();
         let mut damaged = false;
@@ -332,25 +319,8 @@ impl Store {
     }
 }
 
-pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(dir)?;
-    let meta = fs::symlink_metadata(dir)?;
-    if !meta.is_dir()
-        || meta.uid() != fs::metadata("/proc/self")?.uid()
-        || meta.permissions().mode() & 0o077 != 0
-    {
-        return Err(Error::other("目录需为当前用户私有目录（0700）"));
-    }
-    Ok(())
-}
 pub(crate) fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
-    let file = File::options()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path)?;
+    let file = crate::platform::read_config(path)?;
     if file.metadata()?.len() > 16 * 1024 * 1024 {
         return Err(Error::other("记录过大"));
     }
@@ -361,7 +331,7 @@ pub(crate) fn save(dir: &Path, name: &str, data: &impl Serialize) -> io::Result<
     std::io::Write::write_all(&mut file, &serde_json::to_vec(data)?)?;
     file.as_file().sync_all()?;
     file.persist(dir.join(name)).map_err(|e| e.error)?;
-    File::open(dir)?.sync_all()
+    crate::platform::sync_dir(dir)
 }
 
 impl Drop for Store {
@@ -373,7 +343,7 @@ impl Drop for Store {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::panel::Endpoint;

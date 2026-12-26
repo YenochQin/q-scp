@@ -35,6 +35,13 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn source_space(&self) -> crate::paths::Space {
+        crate::paths::Space::for_remote(!self.upload)
+    }
+    pub fn target_space(&self) -> crate::paths::Space {
+        crate::paths::Space::for_remote(self.upload)
+    }
+
     pub fn target_side(&self) -> usize {
         usize::from(self.upload)
     }
@@ -42,7 +49,7 @@ impl Plan {
         // Downloads from distinct hosts still share one local namespace.
         self.upload == other.upload
             && (!self.upload || self.host.address == other.host.address)
-            && (self.dst.starts_with(&other.dst) || other.dst.starts_with(&self.dst))
+            && self.target_space().may_overlap(&self.dst, &other.dst)
     }
 }
 
@@ -249,7 +256,7 @@ impl Job {
             self.result = Some(report);
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn answer(&mut self, d: Decision) {
         if let Some(c) = self.progress().conflict {
             self.respond(&c, d);
@@ -346,6 +353,7 @@ impl Queue {
         {
             return Err("需要有效的 SFTP 连接");
         }
+        crate::platform::require_transfer()?;
         let local = panels[0].listing.as_ref().unwrap();
         let local_id = match (source, selection.child) {
             (1, Some(i)) => local.entries[i].id.clone(),
@@ -362,8 +370,8 @@ impl Queue {
                 home: panels[1].home.clone(),
                 local_id: local_id.clone(),
                 upload: source == 0,
-                src: src.path().join(&entry.name),
-                dst: parent.join(&entry.name),
+                src: src.space().join(src.path(), &entry.name),
+                dst: dst.space().join(&parent, &entry.name),
                 entry,
             };
             let mut job = Job::new(plan, self.batch, rules.clone());
@@ -480,5 +488,5 @@ impl Queue {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

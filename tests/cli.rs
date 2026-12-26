@@ -1,3 +1,4 @@
+#![cfg(target_os = "linux")]
 //! Exercise the public CLI with no inherited display, keys, agent or HOME.
 use std::{
     fs,

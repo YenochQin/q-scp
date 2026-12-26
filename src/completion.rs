@@ -1,5 +1,8 @@
 //! Path candidates never navigate. A query belongs to one edit on one panel.
-use crate::directory::{Kind, Listing, resolve};
+use crate::{
+    directory::{Kind, Listing},
+    paths::Space,
+};
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
@@ -22,15 +25,6 @@ pub struct Completion {
     id: u64,
     pending: Option<(Instant, Query)>,
     cache: Option<(PathBuf, Vec<OsString>)>,
-}
-
-pub fn expand(base: &Path, home: &Path, input: &str) -> std::io::Result<PathBuf> {
-    let (parent, path) = match input {
-        "~" | "~/" => (home, "."),
-        s if s.starts_with("~/") => (home, s[2..].trim_start_matches('/')),
-        _ => (base, input),
-    };
-    resolve(parent, path)
 }
 
 fn matches<T>(rows: &[T], name: impl Fn(&T) -> &OsStr, prefix: &str) -> Vec<String> {
@@ -75,10 +69,9 @@ impl Completion {
         if input.is_empty() {
             return;
         }
-        let (dir, tail) = input.rsplit_once('/').map_or((".", input), |(dir, last)| {
-            (if dir.is_empty() { "/" } else { dir }, last)
-        });
-        let Ok(parent) = expand(&listing.path, home, dir) else {
+        let space = Space::for_remote(remote);
+        let (dir, tail) = space.split_input(input);
+        let Ok(parent) = space.expand(&listing.path, home, dir) else {
             return;
         };
         self.prefix = tail.into();

@@ -1,24 +1,16 @@
 //! Blocking workers use one bounded SFTP request at a time. Local names are
 //! resolved relative to pinned directory descriptors, never through symlinks.
-use crate::{
-    directory::{Entry, Identity},
-    remote::child_name,
-};
+use crate::{directory::Entry, paths::Space, platform, remote::child_name};
 use bytes::BytesMut;
 use futures_util::StreamExt;
 use openssh_sftp_client::{
     Error as SftpError, Sftp, UnixTimeStamp, error::SftpErrorKind, file, fs::ReadDir,
     metadata::MetaDataBuilder,
 };
-use rustix::fs::{self as sys, Mode, OFlags, RenameFlags, ResolveFlags};
 use std::{
     ffi::{OsStr, OsString},
-    fs::{self, File},
+    fs::File,
     io::{Error, ErrorKind, Read, Result, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    },
     path::{Path, PathBuf},
     pin::Pin,
     time::{Duration, UNIX_EPOCH},
@@ -60,49 +52,24 @@ pub enum Side<'a> {
     Remote(&'a Sftp),
 }
 
-pub struct Folder<'a> {
-    side: Side<'a>,
-    base: PathBuf,
-    pin: Option<File>,
-}
-
-pub fn local_dir(path: &Path) -> Result<File> {
-    Ok(sys::openat2(
-        sys::CWD,
-        path,
-        OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::PATH,
-        Mode::empty(),
-        ResolveFlags::NO_SYMLINKS,
-    )?
-    .into())
+pub enum Folder<'a> {
+    Local(Box<dyn platform::Pinned>),
+    Remote(&'a Sftp, PathBuf),
 }
 
 impl<'a> Side<'a> {
     pub fn folder(self, path: &Path) -> Result<Folder<'a>> {
         match self {
-            Self::Local => {
-                let dir = local_dir(path)?;
-                Ok(Folder {
-                    side: self,
-                    base: format!("/proc/self/fd/{}", dir.as_raw_fd()).into(),
-                    pin: Some(dir),
-                })
-            }
+            Self::Local => Ok(Folder::Local(platform::pin(path)?)),
             Self::Remote(s) => {
                 let mut fs = s.fs();
-                let mut part = PathBuf::from("/");
-                for component in path.iter().skip(1) {
-                    part.push(component);
+                for part in Space::Sftp.ancestors(path)? {
                     let meta = rpc(fs.symlink_metadata(&part))?;
                     if !meta.file_type().is_some_and(|t| t.is_dir()) {
                         return Err(Error::other("远端父目录不是实际目录或包含符号链接"));
                     }
                 }
-                Ok(Folder {
-                    side: self,
-                    base: path.to_owned(),
-                    pin: None,
-                })
+                Ok(Folder::Remote(s, path.to_owned()))
             }
         }
     }
@@ -110,22 +77,20 @@ impl<'a> Side<'a> {
 
 impl Folder<'_> {
     pub fn recheck(&self, path: &Path) -> Result<()> {
-        let current = self.side.folder(path)?;
-        if let (Some(pinned), Some(now)) = (&self.pin, &current.pin)
-            && Identity::from(&pinned.metadata()?) != Identity::from(&now.metadata()?)
-        {
-            return Err(Error::other("本机目录已被替换"));
+        match self {
+            Self::Local(dir) if dir.identity()? != platform::pin(path)?.identity()? => {
+                Err(Error::other("本机目录已被替换"))
+            }
+            Self::Remote(s, _) => Side::Remote(s).folder(path).map(drop),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     pub fn stat(&self, name: &OsStr) -> Result<Option<Entry>> {
-        let path = self.base.join(name);
-        let result = match self.side {
-            Side::Remote(s) => {
-                rpc(s.fs().symlink_metadata(path)).map(|m| Entry::from_sftp(name, m))
-            }
-            Side::Local => fs::symlink_metadata(path).map(|m| Entry::new(name.to_owned(), &m)),
+        let result = match self {
+            Self::Remote(s, base) => rpc(s.fs().symlink_metadata(Space::Sftp.join(base, name)))
+                .map(|m| Entry::from_sftp(name, m)),
+            Self::Local(dir) => dir.stat(name),
         };
         match result {
             Ok(e) => Ok(Some(e)),
@@ -135,122 +100,90 @@ impl Folder<'_> {
     }
 
     pub fn children(&self, name: &OsStr) -> Result<Children> {
-        let path = self.base.join(name);
-        match self.side {
-            Side::Remote(s) => Ok(Children::Remote(Box::pin(
-                rpc(s.fs().open_dir(path))?.read_dir(),
+        match self {
+            Self::Local(dir) => dir.children(name).map(Children::Local),
+            Self::Remote(s, base) => Ok(Children::Remote(Box::pin(
+                rpc(s.fs().open_dir(Space::Sftp.join(base, name)))?.read_dir(),
             ))),
-            Side::Local => {
-                let file = sys::openat(
-                    self.pin.as_ref().unwrap(),
-                    name,
-                    OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )?;
-                Ok(Children::Local(fs::read_dir(format!(
-                    "/proc/self/fd/{}",
-                    file.as_raw_fd()
-                ))?))
-            }
         }
     }
 
     pub fn mkdir(&self, name: &OsStr) -> Result<()> {
-        let path = self.base.join(name);
-        match self.side {
-            Side::Local => fs::DirBuilder::new().mode(0o700).create(path),
-            Side::Remote(s) => rpc(s
+        match self {
+            Self::Local(dir) => dir.mkdir(name),
+            Self::Remote(s, base) => rpc(s
                 .fs()
                 .dir_builder()
                 .permissions(0o700u16.into())
-                .create(path)),
+                .create(Space::Sftp.join(base, name))),
         }
     }
     pub fn read_link(&self, name: &OsStr) -> Result<PathBuf> {
-        let path = self.base.join(name);
-        match self.side {
-            Side::Local => fs::read_link(path),
-            Side::Remote(s) => rpc(s.fs().read_link(path)),
+        match self {
+            Self::Local(dir) => dir.read_link(name),
+            Self::Remote(s, base) => rpc(s.fs().read_link(Space::Sftp.join(base, name))),
         }
     }
     pub fn symlink(&self, target: &Path, name: &OsStr) -> Result<()> {
-        let path = self.base.join(name);
-        match self.side {
-            Side::Local => std::os::unix::fs::symlink(target, path),
-            Side::Remote(s) => rpc(s.fs().symlink(target, path)),
+        match self {
+            Self::Local(dir) => dir.symlink(target, name),
+            Self::Remote(s, base) => rpc(s.fs().symlink(target, Space::Sftp.join(base, name))),
         }
     }
     pub fn open(&self, name: &OsStr) -> Result<Stream> {
-        let path = self.base.join(name);
-        match self.side {
-            Side::Local => Ok(Stream::Local(
-                File::options()
-                    .read(true)
-                    .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-                    .open(path)?,
+        match self {
+            Self::Local(dir) => dir.open(name).map(Stream::Local),
+            Self::Remote(s, base) => Ok(Stream::Remote(
+                rpc(s.open(Space::Sftp.join(base, name)))?,
+                s.support_fsync(),
             )),
-            Side::Remote(s) => Ok(Stream::Remote(rpc(s.open(path))?, s.support_fsync())),
         }
     }
     pub fn create(&self, name: &OsStr) -> Result<Stream> {
-        let path = self.base.join(name);
-        match self.side {
-            Side::Local => Ok(Stream::Local(
-                File::options()
-                    .create_new(true)
-                    .write(true)
-                    .mode(0o600)
-                    .open(path)?,
-            )),
-            Side::Remote(s) => Ok(Stream::Remote(
+        match self {
+            Self::Local(dir) => dir.create(name).map(Stream::Local),
+            Self::Remote(s, base) => Ok(Stream::Remote(
                 rpc(s
                     .options()
                     .read(true)
                     .write(true)
                     .create_new(true)
-                    .open(path))?,
+                    .open(Space::Sftp.join(base, name)))?,
                 s.support_fsync(),
             )),
         }
     }
     pub fn remove_temp(&self, name: &OsStr) -> Result<()> {
-        let path = self.base.join(name);
-        match self.side {
-            Side::Local => fs::remove_file(path),
-            Side::Remote(s) => rpc(s.fs().remove_file(path)),
+        match self {
+            Self::Local(dir) => dir.remove_temp(name),
+            Self::Remote(s, base) => rpc(s.fs().remove_file(Space::Sftp.join(base, name))),
         }
     }
 
     // Returns true when the hard-link commit left a temporary name to remove.
     pub fn commit(&self, temp: &OsStr, name: &OsStr, replace: bool) -> Result<bool> {
-        let from = self.base.join(temp);
-        let to = self.base.join(name);
-        match self.side {
-            Side::Local => {
-                let flags = if replace {
-                    RenameFlags::empty()
-                } else {
-                    RenameFlags::NOREPLACE
-                };
-                sys::renameat_with(sys::CWD, from, sys::CWD, to, flags)?;
-            }
-            Side::Remote(s) if !replace && s.support_hardlink() => {
-                rpc(s.fs().hard_link(from, to))?;
-                return Ok(true);
-            }
-            Side::Remote(s) if replace == s.support_posix_rename() => {
-                // The library picks the POSIX extension automatically when offered.
-                // Otherwise SFTP v3 RENAME must fail if the target already exists.
-                rpc(s.fs().rename(from, to))?;
-            }
-            _ => return Err(Error::other("服务器缺少安全提交所需的重命名或硬链接扩展")),
+        let (s, base) = match self {
+            Self::Local(dir) => return dir.commit(temp, name, replace).map(|_| false),
+            Self::Remote(s, base) => (s, base),
+        };
+        let from = Space::Sftp.join(base, temp);
+        let to = Space::Sftp.join(base, name);
+        if !replace && s.support_hardlink() {
+            rpc(s.fs().hard_link(from, to))?;
+            return Ok(true);
+        } else if replace == s.support_posix_rename() {
+            // The library picks the POSIX extension automatically when offered.
+            // Otherwise SFTP v3 RENAME must fail if the target already exists.
+            rpc(s.fs().rename(from, to))?;
+        } else {
+            return Err(Error::other("服务器缺少安全提交所需的重命名或硬链接扩展"));
         }
         Ok(false)
     }
 }
 
 pub enum Children {
-    Local(fs::ReadDir),
+    Local(platform::Names),
     Remote(Pin<Box<ReadDir>>),
 }
 impl Children {
@@ -258,7 +191,7 @@ impl Children {
         loop {
             let name = match self {
                 Self::Local(dir) => {
-                    return dir.next().map(|v| v.map(|e| e.file_name())).transpose();
+                    return dir.next().transpose();
                 }
                 Self::Remote(dir) => match rpc(async { dir.next().await.transpose() })? {
                     None => return Ok(None),
@@ -333,7 +266,7 @@ impl Stream {
                     f.set_modified(t)?;
                 }
                 if let Some(mode) = src.mode {
-                    f.set_permissions(fs::Permissions::from_mode(mode.into()))?;
+                    platform::set_mode(f, mode)?;
                 }
                 Ok(())
             }

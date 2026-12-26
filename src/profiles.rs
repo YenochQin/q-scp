@@ -1,11 +1,10 @@
 //! Saved connection preferences. SSH remains the only resolver of Host options.
-use crate::{completion, remote::Target, state};
+use crate::{paths::Space, remote::Target, state};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fs::{self, File},
+    fs,
     io::{self, Error, ErrorKind, Read},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -36,9 +35,13 @@ pub struct Preferences {
     pub servers: Vec<Profile>,
 }
 
-fn validate_path(value: &str) -> io::Result<()> {
+fn validate_path(space: Space, value: &str) -> io::Result<()> {
     if !value.contains(char::is_control)
-        && (value.is_empty() || value.starts_with('/') || value == "~" || value.starts_with("~/"))
+        && (space == Space::Local || crate::paths::representable(Path::new(value)))
+        && (value.is_empty()
+            || space.absolute(Path::new(value))
+            || value == "~"
+            || value.starts_with("~/"))
     {
         Ok(())
     } else {
@@ -48,11 +51,11 @@ fn validate_path(value: &str) -> io::Result<()> {
     }
 }
 
-pub fn initial_path(home: &Path, configured: &str) -> Option<PathBuf> {
+pub fn initial_path(space: Space, home: &Path, configured: &str) -> Option<PathBuf> {
     if configured.is_empty() {
         return None;
     }
-    completion::expand(home, home, configured).ok()
+    space.expand(home, home, configured).ok()
 }
 
 impl Preferences {
@@ -60,12 +63,12 @@ impl Preferences {
         if self.font_family.contains(char::is_control) || self.font_family.len() > 256 {
             return Err(Error::other("字体名称无效"));
         }
-        validate_path(&self.local_start)?;
-        validate_path(&self.remote_start)?;
+        validate_path(Space::Local, &self.local_start)?;
+        validate_path(Space::Sftp, &self.remote_start)?;
         let mut seen = HashSet::new();
         for p in &self.servers {
             p.target.validate().map_err(|e| Error::other(e.message()))?;
-            validate_path(&p.start)?;
+            validate_path(Space::Sftp, &p.start)?;
             if p.name.contains(char::is_control) || p.group.contains(char::is_control) {
                 return Err(Error::other("名称或分组不能包含控制字符"));
             }
@@ -86,13 +89,7 @@ impl Preferences {
     }
 }
 
-pub fn config_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
-        .map(|d| d.join("q-scp"))
-}
+pub use crate::platform::config_dir;
 
 pub fn load(dir: &Path) -> io::Result<Preferences> {
     let prefs: Preferences = match state::read(&dir.join("servers.json")) {
@@ -110,17 +107,11 @@ pub fn load(dir: &Path) -> io::Result<Preferences> {
 
 pub fn save(dir: &Path, previous: &Preferences, next: &Preferences) -> io::Result<()> {
     next.validate()?;
-    state::private_dir(dir)?;
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(dir.join(".servers.lock"))?;
-    lock.try_lock()
-        .map_err(|_| Error::other("另一实例正在保存配置，请稍后重试"))?;
+    let _lock = crate::platform::PrivateLock::acquire(
+        dir,
+        ".servers.lock",
+        "另一实例正在保存配置，请稍后重试",
+    )?;
     if load(dir)? != *previous {
         return Err(Error::other("配置已在外部修改，请重启后重试"));
     }
@@ -161,10 +152,7 @@ fn collect(
     if !seen.insert(path.clone()) {
         return Ok(());
     }
-    let f = File::options()
-        .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(path)?;
+    let f = crate::platform::read_config(&path)?;
     let m = f.metadata()?;
     if !m.is_file() || m.len() > 1024 * 1024 {
         return Err(Error::other("仅支持不超过 1 MiB 的 SSH 配置文件"));
@@ -264,7 +252,7 @@ pub fn fonts(preferred: &str) -> cpui::FontSet {
     fonts
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -324,11 +312,11 @@ mod tests {
         values.remote_start = "relative".into();
         assert!(values.validate().is_err());
         assert_eq!(
-            initial_path(Path::new("/home/test"), "~/projects").unwrap(),
+            initial_path(Space::Local, Path::new("/home/test"), "~/projects").unwrap(),
             Path::new("/home/test/projects")
         );
         assert_eq!(
-            initial_path(Path::new("/login"), "~").unwrap(),
+            initial_path(Space::Local, Path::new("/login"), "~").unwrap(),
             Path::new("/login")
         );
         assert!(matches!(&fonts("").ui[0],cpui::FontSpec::Name(v) if v=="Noto Sans"));

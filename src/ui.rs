@@ -81,7 +81,7 @@ impl Browser {
             Panel::at(Endpoint::Disconnected, "/".into()),
         ];
         let mut server = Server::default();
-        if !crate::dependencies::available("ssh") {
+        if crate::platform::ssh_program().is_none() {
             server.current.phase = Phase::Offline(Some(crate::remote::Failure::Missing));
         }
         Self::init(panels, "SSH / SFTP", runtime, Some(server))
@@ -649,7 +649,7 @@ fn pane(
             && let Some(entry) = p.listing.as_ref().and_then(|l| l.entries.get(i))
             && entry.kind == Kind::Directory
         {
-            nav = Some((p.path().join(&entry.name), Move::Visit));
+            nav = Some((p.space().join(p.path(), &entry.name), Move::Visit));
         }
         if response.focused() && ui.input().preedit.is_empty() {
             action.copy = ui.key_pressed(Key::F5);
@@ -1015,5 +1015,5 @@ impl App for Browser {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

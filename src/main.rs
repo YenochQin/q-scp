@@ -3,6 +3,8 @@ mod dependencies;
 mod directory;
 mod local;
 mod panel;
+mod paths;
+mod platform;
 mod profiles;
 mod remote;
 mod state;
@@ -10,7 +12,7 @@ mod transfer;
 mod ui;
 
 use local::Root;
-use std::{env, fs, io, os::unix::fs::PermissionsExt, path::Path};
+use std::{env, fs, io, path::Path};
 
 fn demo(dir: &Path) -> io::Result<[Root; 2]> {
     let left = dir.join("本机");
@@ -74,14 +76,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let handle = runtime.handle().clone();
     let scratch;
     let app = match args.as_slice() {
-        [] => ui::Browser::desktop(env::home_dir().unwrap_or_else(|| "/".into()), handle)
+        [] => ui::Browser::desktop(platform::local_home()?, handle)
             .with_state(state::Store::open())
             .with_profiles(profiles::config_dir()),
         [flag] if flag == "--demo" => {
-            scratch = tempfile::Builder::new()
-                .permissions(fs::Permissions::from_mode(0o700))
-                .prefix("q-scp-demo-")
-                .tempdir()?;
+            scratch = platform::demo::scratch()?;
             ui::Browser::new(demo(scratch.path())?, "临时演示 · 退出清空", handle)
         }
         [flag, left, right] if flag == "--demo" => ui::Browser::new(
@@ -103,14 +102,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         )
         .size(1100, 680)
         .min_size(760, 460);
-    cpui::run(options, app)
-        .map_err(|e| format!("无法打开窗口，请检查 Wayland/X11 会话、键盘库和系统字体。{e}"))?;
+    cpui::run(options, app).map_err(|e| format!("无法打开窗口，请检查桌面会话和系统字体。{e}"))?;
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/support/mod.rs"]
 mod support;

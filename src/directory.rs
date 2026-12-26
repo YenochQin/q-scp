@@ -2,10 +2,7 @@
 use crate::local::Location;
 use std::{
     ffi::{OsStr, OsString},
-    fs::Metadata,
-    io::{self, Error},
-    os::unix::fs::MetadataExt,
-    path::{Component, Path, PathBuf},
+    path::PathBuf,
 };
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,14 +14,7 @@ pub enum Kind {
     Unsupported,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
-pub struct Identity(u64, u64);
-
-impl From<&Metadata> for Identity {
-    fn from(m: &Metadata) -> Self {
-        Self(m.dev(), m.ino())
-    }
-}
+pub use crate::platform::Identity;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -67,26 +57,6 @@ impl Entry {
             .map(|m| (m.as_raw().bits() & 0o777) as u16);
         e
     }
-
-    pub fn new(name: OsString, m: &Metadata) -> Self {
-        let kind = if m.is_dir() {
-            Kind::Directory
-        } else if m.is_file() {
-            Kind::File
-        } else if m.is_symlink() {
-            Kind::Link
-        } else {
-            Kind::Unsupported
-        };
-        Self {
-            name,
-            kind,
-            size: Some(m.len()),
-            modified: Some((m.mtime(), m.mtime_nsec())),
-            mode: Some((m.mode() & 0o777) as u16),
-            id: Some(m.into()),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -113,25 +83,6 @@ pub fn display(name: &OsStr) -> String {
         }
     }
     out
-}
-
-pub fn resolve(base: &Path, input: &str) -> io::Result<PathBuf> {
-    if input.is_empty() {
-        return Err(Error::other("请输入路径"));
-    }
-    let mut path = base.to_path_buf();
-    for part in Path::new(input).components() {
-        match part {
-            Component::RootDir => path = "/".into(),
-            Component::Normal(name) => path.push(name),
-            Component::ParentDir => {
-                path.pop();
-            }
-            Component::CurDir => (),
-            Component::Prefix(_) => return Err(Error::other("路径无效")),
-        }
-    }
-    Ok(path)
 }
 
 impl Listing {
