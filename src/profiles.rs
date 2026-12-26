@@ -3,8 +3,8 @@ use crate::{completion, remote::Target, state};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fs::File,
-    io::{self, Error, ErrorKind},
+    fs::{self, File},
+    io::{self, Error, ErrorKind, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
@@ -127,6 +127,124 @@ pub fn save(dir: &Path, previous: &Preferences, next: &Preferences) -> io::Resul
     state::save(dir, "servers.json", next)
 }
 
+#[derive(Default)]
+pub struct Aliases {
+    pub names: Vec<String>,
+    pub skipped: usize,
+}
+
+// Read literal names only. Never evaluate Match, ProxyCommand, tokens or the shell.
+pub fn aliases(ssh_dir: &Path) -> io::Result<Aliases> {
+    let base = ssh_dir.canonicalize()?;
+    let mut result = Aliases::default();
+    collect(
+        &base,
+        &base.join("config"),
+        &mut HashSet::new(),
+        &mut result,
+    )?;
+    result.names.sort_by_cached_key(|n| n.to_ascii_lowercase());
+    result.names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    Ok(result)
+}
+
+fn collect(
+    base: &Path,
+    path: &Path,
+    seen: &mut HashSet<PathBuf>,
+    result: &mut Aliases,
+) -> io::Result<()> {
+    let path = path.canonicalize()?;
+    if !path.starts_with(base) || seen.len() >= 128 {
+        return Err(Error::other("Include 超出导入范围"));
+    }
+    if !seen.insert(path.clone()) {
+        return Ok(());
+    }
+    let f = File::options()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    let m = f.metadata()?;
+    if !m.is_file() || m.len() > 1024 * 1024 {
+        return Err(Error::other("仅支持不超过 1 MiB 的 SSH 配置文件"));
+    }
+    let mut data = Vec::new();
+    f.take(1024 * 1024 + 1).read_to_end(&mut data)?;
+    if data.len() > 1024 * 1024 {
+        return Err(Error::other("SSH 配置过大"));
+    }
+    for line in String::from_utf8_lossy(&data).lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((key, rest)) = line.split_once([' ', '\t', '=']) else {
+            continue;
+        };
+        let rest = rest.trim_start().trim_start_matches('=').trim_start();
+        if key.eq_ignore_ascii_case("host") {
+            for word in rest.split_ascii_whitespace() {
+                let alias = word
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .unwrap_or(word);
+                if alias.contains('@')
+                    || (Target {
+                        host: alias.to_owned(),
+                        ..Default::default()
+                    })
+                    .validate()
+                    .is_err()
+                {
+                    continue;
+                }
+                result.names.push(alias.to_owned());
+            }
+        } else if key.eq_ignore_ascii_case("include") {
+            for pattern in rest.split_ascii_whitespace() {
+                let pattern = pattern.trim_matches('"');
+                let path = base.join(pattern.strip_prefix("~/.ssh/").unwrap_or(pattern));
+                if include(base, &path, seen, result).is_err() {
+                    result.skipped += 1;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn include(
+    base: &Path,
+    pattern: &Path,
+    seen: &mut HashSet<PathBuf>,
+    result: &mut Aliases,
+) -> io::Result<()> {
+    let Some(raw) = pattern.file_name().and_then(|v| v.to_str()) else {
+        return Err(Error::other("无效 Include"));
+    };
+    if let Some((prefix, suffix)) = raw.split_once('*') {
+        let parent = pattern.parent().unwrap().canonicalize()?;
+        if !parent.starts_with(base)
+            || (parent == base && !suffix.ends_with(".conf"))
+            || suffix.contains('*')
+        {
+            return Err(Error::other("不支持该 Include 模式"));
+        }
+        for item in fs::read_dir(parent)? {
+            let entry = item?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.starts_with('.') || !name.starts_with(prefix) || !name.ends_with(suffix) {
+                continue;
+            }
+            if collect(base, &entry.path(), seen, result).is_err() {
+                result.skipped += 1;
+            }
+        }
+        Ok(())
+    } else {
+        collect(base, pattern, seen, result)
+    }
+}
+
 pub fn fonts(preferred: &str) -> cpui::FontSet {
     let mut stack = Vec::new();
     for name in [
@@ -149,7 +267,37 @@ pub fn fonts(preferred: &str) -> cpui::FontSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn imports_only_explicit_aliases_and_never_executes_directives() {
+        let root = tempfile::tempdir().unwrap();
+        let ssh = root.path().join(".ssh");
+        fs::create_dir_all(ssh.join("config.d")).unwrap();
+        let marker = root.path().join("not-executed");
+        let config = format!(
+            "Host ws3 ws2 !skip *.internal *\n User admin\n IdentityFile ~/.ssh/key\n ProxyCommand touch {}\nMatch exec \"touch {}\"\n  HostName hidden\nhOsT=WS2\nHost \"other\"  # comment\nInclude config.d/*.conf\n",
+            marker.display(),
+            marker.display()
+        );
+        fs::write(ssh.join("config"), &config).unwrap();
+        fs::write(
+            ssh.join("config.d/more.conf"),
+            "Host node-4\nInclude config\nHost -F bad;cmd\n",
+        )
+        .unwrap();
+        fs::write(root.path().join("external"), "Host outside\n").unwrap();
+        symlink(
+            root.path().join("external"),
+            ssh.join("config.d/external.conf"),
+        )
+        .unwrap();
+        let aliases = aliases(&ssh).unwrap();
+        assert_eq!(aliases.names, ["node-4", "other", "ws2", "ws3"]);
+        assert_eq!(aliases.skipped, 1);
+        assert!(!marker.exists());
+        assert_eq!(fs::read_to_string(ssh.join("config")).unwrap(), config);
+    }
 
     #[test]
     fn defaults_are_private_validated_and_do_not_overwrite_external_edits() {

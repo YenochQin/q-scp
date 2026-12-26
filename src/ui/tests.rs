@@ -932,12 +932,44 @@ fn backend_picker_pins_job_and_exposes_manual_fallback() {
 fn hosts_fixture() -> Fixture {
     let mut f = Fixture::new();
     let root = f.dir.path();
+    let ssh = root.join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    std::fs::write(
+        ssh.join("config"),
+        "Host ws2 ws3\n  HostName example.invalid\n  IdentityFile private-key\nHost *\n",
+    )
+    .unwrap();
     f.app = Browser::desktop(root.join("本机"), f._runtime.handle().clone())
         .with_profiles(Some(root.join("config")));
+    f.app.server.as_mut().unwrap().hosts.ssh_dir = Some(ssh);
     f.screen = Offscreen::with_fonts(1100., 680., 1., &f.app.fonts()).unwrap();
     f.ctx = Context::new(Theme::dark().with_accent(cpui::Color::hex(0x62d4cb)));
     f.settle();
     f
+}
+
+#[test]
+fn import_can_be_cancelled_and_saves_only_checked_aliases() {
+    let mut f = hosts_fixture();
+    let config = f.dir.path().join("config/servers.json");
+    assert!(!config.exists());
+    f.click(732., 139.);
+    f.wait_for(|b| !b.server.as_ref().unwrap().hosts.list_visible());
+    f.click(613., 176.);
+    f.click(729., 566.);
+    assert!(!config.exists());
+    f.click(728., 136.);
+    f.wait_for(|b| !b.server.as_ref().unwrap().hosts.list_visible());
+    f.click(612., 201.);
+    f.click(646., 565.);
+    f.wait_for(|b| b.server.as_ref().unwrap().hosts.prefs.servers.len() == 1);
+    let server = f.app.server.as_ref().unwrap();
+    assert!(server.current.session.is_none());
+    assert_eq!(server.hosts.prefs.servers[0].target.host, "ws3");
+    let text = std::fs::read_to_string(config).unwrap();
+    assert!(
+        !text.contains("ws2") && !text.contains("private-key") && !text.contains("example.invalid")
+    );
 }
 
 #[test]

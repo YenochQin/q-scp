@@ -1,4 +1,4 @@
-//! The server home and per-user preferences.
+//! The server home, opt-in alias import and per-user preferences.
 use super::server::{Phase, Tab};
 use crate::{
     profiles::{self, Preferences, Profile},
@@ -26,15 +26,18 @@ enum Page {
         remote: String,
         font: String,
     },
+    Import(Vec<(String, bool)>),
 }
 
 enum Update {
     Saved(Preferences),
+    Aliases(profiles::Aliases),
 }
 #[derive(Default)]
 pub(super) struct Hosts {
     pub prefs: Preferences,
     dir: Option<PathBuf>,
+    pub ssh_dir: Option<PathBuf>,
     pending: Option<mpsc::Receiver<io::Result<Update>>>,
     page: Page,
     filter: String,
@@ -44,6 +47,7 @@ pub(super) struct Hosts {
 
 impl Hosts {
     pub fn load(&mut self, dir: Option<PathBuf>) {
+        self.ssh_dir = std::env::home_dir().map(|h| h.join(".ssh"));
         let Some(dir) = dir else {
             self.error = "未找到用户配置目录".into();
             return;
@@ -129,6 +133,24 @@ impl Hosts {
                 }
                 .into();
             }
+            Ok(Update::Aliases(found)) => {
+                let items: Vec<_> = found
+                    .names
+                    .into_iter()
+                    .filter(|name| {
+                        !self.prefs.servers.iter().any(|p| {
+                            p.target.host.eq_ignore_ascii_case(name) && p.target.port.is_empty()
+                        })
+                    })
+                    .map(|name| (name, false))
+                    .collect();
+                self.message = format!("可导入 {} 个别名 · 已跳过已保存项和通配规则", items.len());
+                if found.skipped > 0 {
+                    self.message
+                        .push_str(&format!(" · {} 个 Include 未读取", found.skipped));
+                }
+                self.page = Page::Import(items);
+            }
             Err(e) => self.error = e.to_string(),
         }
     }
@@ -159,6 +181,7 @@ impl Hosts {
         let mut connect = None;
         let mut go = None;
         let mut save = None;
+        let mut import = false;
         match &mut self.page {
             Page::List => {
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
@@ -180,6 +203,13 @@ impl Hosts {
                             remove: false,
                         });
                     }
+                    import = ui
+                        .button("导入 SSH")
+                        .icon(IconName::Download)
+                        .small()
+                        .outline()
+                        .tooltip("从 ~/.ssh/config 选择别名")
+                        .clicked();
                     if width > 400. {
                         ui.text_input(&mut self.filter)
                             .small()
@@ -223,7 +253,7 @@ impl Hosts {
                             let ink = ui.theme().accent;
                             ui.icon(IconName::Server).size(30).text_color(ink);
                             ui.heading("保存常用服务器");
-                            ui.text("可直接连接，或点「新增」保存常用服务器。")
+                            ui.text("可直接连接，或从 SSH 配置中选择别名。")
                                 .text_sm()
                                 .muted();
                             if ui.button("设置默认目录与字体").small().outline().clicked()
@@ -395,6 +425,42 @@ impl Hosts {
                     }
                 });
             }
+            Page::Import(items) => {
+                ui.heading("导入 SSH 别名");
+                ui.text("只保存选中的别名。主机、用户、端口和密钥仍由 OpenSSH 解析。")
+                    .w_fill()
+                    .text_sm()
+                    .muted();
+                ui.scroll().w_fill().h_fill().gap(4).children(|ui| {
+                    for (alias, selected) in items.iter_mut() {
+                        ui.checkbox(selected, &*alias);
+                    }
+                });
+                ui.row().gap(6).children(|ui| {
+                    let n = items.iter().filter(|(_, s)| *s).count();
+                    if ui
+                        .button(format_args!("导入 {n} 项"))
+                        .primary()
+                        .disabled(n == 0)
+                        .clicked()
+                    {
+                        let mut next = self.prefs.clone();
+                        for (alias, _) in items.iter().filter(|(_, selected)| *selected) {
+                            next.servers.push(Profile {
+                                target: Target {
+                                    host: alias.clone(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            });
+                        }
+                        save = Some(next);
+                    }
+                    if ui.button("返回").outline().clicked() {
+                        go = Some(Page::List);
+                    }
+                });
+            }
         }
         if let Some(page) = go {
             self.home();
@@ -402,6 +468,17 @@ impl Hosts {
         }
         if let Some(next) = save {
             self.save(runtime, ui.waker(), next);
+        }
+        if import {
+            let Some(dir) = self.ssh_dir.clone() else {
+                self.error = "找不到本机 .ssh 目录".into();
+                return None;
+            };
+            self.background(runtime, ui.waker(), move || {
+                profiles::aliases(&dir)
+                    .map(Update::Aliases)
+                    .map_err(|e| Error::other(format!("读取 ~/.ssh/config 失败 · {e}")))
+            });
         }
         connect
     }
