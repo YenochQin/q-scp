@@ -91,6 +91,8 @@ impl Navigation {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub backend: crate::transfer::Backend,
     pub local: Option<Navigation>,
     pub hosts: Vec<(Identity, Navigation)>,
     pub last: Option<Target>,
@@ -99,6 +101,8 @@ pub struct Settings {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Checkpoint {
+    #[serde(default)]
+    pub backend: crate::transfer::Backend,
     #[serde(with = "path")]
     pub source: PathBuf,
     #[serde(with = "path")]
@@ -162,6 +166,13 @@ pub struct Ticket {
 
 impl Writer {
     pub fn register(&self, plan: &Plan) -> io::Result<Ticket> {
+        self.register_record(Record {
+            plan: plan.clone(),
+            completed: 0,
+            current: None,
+        })
+    }
+    pub fn register_record(&self, record: Record) -> io::Result<Ticket> {
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(|_| Error::other("无法分配任务编号"))?;
         let id = format!("task-{:032x}.json", u128::from_ne_bytes(nonce));
@@ -169,14 +180,7 @@ impl Writer {
             id,
             writer: self.clone(),
         };
-        ticket.send(
-            Record {
-                plan: plan.clone(),
-                completed: 0,
-                current: None,
-            },
-            None,
-        )?;
+        ticket.send(record, None)?;
         Ok(ticket)
     }
     pub fn forget(&self, id: String) {

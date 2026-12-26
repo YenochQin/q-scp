@@ -17,7 +17,10 @@ struct Site {
 
 impl Site {
     fn new() -> Self {
-        let dir = fixture(true, true).unwrap();
+        Self::with_shell(false)
+    }
+    fn with_shell(shell: bool) -> Self {
+        let dir = fixture(!shell, true).unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let target = Target {
             host: "fixture".into(),
@@ -51,6 +54,7 @@ impl Site {
             e
         };
         Plan {
+            backend: Backend::Sftp,
             src,
             dst,
             home,
@@ -412,6 +416,7 @@ fn crash_record_restarts_from_zero_and_never_removes_old_data() {
         let host = rt.block_on(target.resolve()).unwrap().identity;
         let src = root.join("local/input");
         let plan = Plan {
+            backend: Backend::Sftp,
             host,
             home: root.join("data"),
             local_id: (&root.join("local").metadata().unwrap()).into(),
@@ -507,3 +512,5 @@ fn crash_record_restarts_from_zero_and_never_removes_old_data() {
     drop(loaded);
     assert!(Store::at(state).unwrap().interrupted.is_empty());
 }
+
+mod acceleration;

@@ -27,7 +27,9 @@ use tokio::{runtime::Handle, time::timeout};
 
 pub const BLOCK: usize = 128 * 1024;
 
-fn rpc<T>(operation: impl Future<Output = std::result::Result<T, SftpError>>) -> Result<T> {
+pub(super) fn rpc<T>(
+    operation: impl Future<Output = std::result::Result<T, SftpError>>,
+) -> Result<T> {
     Handle::current().block_on(async {
         match timeout(Duration::from_secs(30), operation).await {
             Ok(Ok(v)) => Ok(v),
@@ -223,7 +225,36 @@ impl Folder<'_> {
 
     // Returns true when the hard-link commit left a temporary name to remove.
     pub fn commit(&self, temp: &OsStr, name: &OsStr, replace: bool) -> Result<bool> {
-        let from = self.base.join(temp);
+        self.commit_from(self, temp, name, replace)
+    }
+    pub fn verify_mapping(&self, path: &Path) -> Result<()> {
+        if let Side::Remote(s) = self.side
+            && rpc(s.fs().canonicalize(path))? != path
+        {
+            return Err(Error::other("远端路径映射在传输期间变化"));
+        }
+        Ok(())
+    }
+    pub fn base(&self) -> &Path {
+        &self.base
+    }
+
+    pub fn remove_empty(&self, name: &OsStr) -> Result<()> {
+        let path = self.base.join(name);
+        match self.side {
+            Side::Local => fs::remove_dir(path),
+            Side::Remote(s) => rpc(s.fs().remove_dir(path)),
+        }
+    }
+
+    pub fn commit_from(
+        &self,
+        stage: &Folder<'_>,
+        temp: &OsStr,
+        name: &OsStr,
+        replace: bool,
+    ) -> Result<bool> {
+        let from = stage.base.join(temp);
         let to = self.base.join(name);
         match self.side {
             Side::Local => {

@@ -1,4 +1,4 @@
-//! Only OpenSSH interprets SSH configuration. No remote command or shell probe.
+//! Browsing only opens the SFTP subsystem. Optional rsync reuses these SSH options.
 use std::{io, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
     io::AsyncReadExt,
@@ -87,7 +87,7 @@ impl Target {
         Ok(())
     }
 
-    pub fn command(&self, describe: bool) -> Command {
+    pub(crate) fn transport(&self) -> Command {
         let mut cmd = Command::new("ssh");
         cmd.kill_on_drop(true)
             .env("LC_ALL", "C")
@@ -99,9 +99,7 @@ impl Target {
         if let Some(file) = &self.config {
             cmd.arg("-F").arg(file);
         }
-        if describe {
-            cmd.arg("-G");
-        }
+
         cmd.args([
             "-T",
             "-a",
@@ -123,6 +121,14 @@ impl Target {
         ]);
         if !self.port.is_empty() {
             cmd.arg("-p").arg(&self.port);
+        }
+        cmd
+    }
+
+    pub fn command(&self, describe: bool) -> Command {
+        let mut cmd = self.transport();
+        if describe {
+            cmd.arg("-G");
         }
         cmd.args(["-s", "--", &self.host, "sftp"]);
         cmd

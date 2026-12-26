@@ -1,3 +1,4 @@
+mod accelerate;
 use super::{
     Collision, Conflict, Control, Decision, Item, Plan, Progress, Report, Rules,
     io::{self, Children, Folder, Side, Stream, uncertain},
@@ -26,6 +27,11 @@ fn parent(p: &Path) -> &Path {
 }
 fn shown(p: &Path) -> String {
     display(p.as_os_str())
+}
+
+enum Permit {
+    Skip,
+    Write(Option<Entry>),
 }
 
 struct Frame {
@@ -189,6 +195,8 @@ impl Worker<'_> {
                     self.report.notes.insert(0, detail);
                     self.report.review = None;
                     self.report.reviewed = true;
+                    self.report.offer_sftp =
+                        self.report.route.actual == Some(super::Backend::Rsync);
                     self.report.failures.push(item);
                 }
                 Err(e) => self.report.notes.push(format!("核对失败 · {e}")),
@@ -222,6 +230,12 @@ impl Worker<'_> {
         self.report.notes.retain(|n| {
             n.starts_with("请检查临时项") || n.starts_with("跳过 ") || n.contains("属性未保留")
         });
+        self.report.offer_sftp = false;
+        self.report.stats = None;
+        self.report.unchanged = 0;
+        if self.route(&pending) {
+            return;
+        }
         for item in pending {
             if self.report.needs_review() {
                 self.report.failures.push(item);
@@ -368,6 +382,43 @@ impl Worker<'_> {
         Ok(decision)
     }
 
+    // Both backends must authorize the same source/target pair before writing.
+    fn authorize(&mut self, item: &mut Item, from: &Entry, dst: &Folder<'_>) -> Result<Permit> {
+        let mut existing = dst.stat(name(&item.dst))?;
+        // Identical spelling on disjoint machines is common. A missing target
+        // cannot be the source itself, but do not merge a possibly shared tree.
+        if (item.src == item.dst && existing.is_some())
+            || (from.kind == Kind::Directory
+                && item.dst != item.src
+                && item.dst.starts_with(&item.src))
+        {
+            return Err(Error::other(
+                "两端路径相同或嵌套，无法排除共享挂载上的自复制",
+            ));
+        }
+        if let Some(to) = &existing {
+            match self.decide(item, from, to)? {
+                Decision::Skip => {
+                    self.skip(item, "同名");
+                    return Ok(Permit::Skip);
+                }
+                Decision::KeepBoth => {
+                    item.dst = numbered(dst, &item.dst, from.kind == Kind::Directory, || {
+                        self.check()
+                    })?;
+                    if item.src == self.plan.src {
+                        self.report.destination = item.dst.clone();
+                        self.progress.destination = item.dst.clone();
+                        self.checkpoint(None)?;
+                    }
+                    existing = None;
+                }
+                Decision::Replace | Decision::Merge => {}
+            }
+        }
+        Ok(Permit::Write(existing))
+    }
+
     fn process(&mut self, item: &mut Item, depth: usize) -> Result<Option<Children>> {
         if depth > 128 {
             return Err(Error::other("超过 128 层目录限制"));
@@ -385,38 +436,9 @@ impl Worker<'_> {
             return Ok(None);
         }
         let dst = self.dst.folder(parent(&item.dst))?;
-        let mut existing = dst.stat(name(&item.dst))?;
-        // Identical spelling on disjoint machines is common. A missing target
-        // cannot be the source itself, but do not merge a possibly shared tree.
-        if (item.src == item.dst && existing.is_some())
-            || (from.kind == Kind::Directory
-                && item.dst != item.src
-                && item.dst.starts_with(&item.src))
-        {
-            return Err(Error::other(
-                "两端路径相同或嵌套，无法排除共享挂载上的自复制",
-            ));
-        }
-        if let Some(to) = &existing {
-            match self.decide(item, &from, to)? {
-                Decision::Skip => {
-                    self.skip(item, "同名");
-                    return Ok(None);
-                }
-                Decision::KeepBoth => {
-                    item.dst = numbered(&dst, &item.dst, from.kind == Kind::Directory, || {
-                        self.check()
-                    })?;
-                    if item.src == self.plan.src {
-                        self.report.destination = item.dst.clone();
-                        self.progress.destination = item.dst.clone();
-                        self.checkpoint(None)?;
-                    }
-                    existing = None;
-                }
-                Decision::Replace | Decision::Merge => {}
-            }
-        }
+        let Permit::Write(existing) = self.authorize(item, &from, &dst)? else {
+            return Ok(None);
+        };
         self.check()?;
         src.recheck(parent(&item.src))?;
         dst.recheck(parent(&item.dst))?;
@@ -492,6 +514,7 @@ impl Worker<'_> {
             .with_file_name(format!(".q-scp-{random:016x}.part"));
         self.check()?;
         let mut checkpoint = Checkpoint {
+            backend: super::Backend::Sftp,
             source: item.src.clone(),
             destination: item.dst.clone(),
             temporary: temp.clone(),

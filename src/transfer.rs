@@ -1,6 +1,7 @@
 //! Queue state is owned by CPUI. Workers receive immutable endpoint and path snapshots.
 mod engine;
 mod io;
+mod rsync;
 use crate::{
     directory::{Entry, Identity as LocalId},
     panel::{Endpoint, Panel, Selection},
@@ -20,8 +21,33 @@ use std::{
 };
 use tokio::{runtime::Handle, task::JoinHandle};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Backend {
+    Auto,
+    #[default]
+    Sftp,
+    Rsync,
+}
+impl Backend {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "自动",
+            Self::Sftp => "SFTP",
+            Self::Rsync => "rsync",
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Route {
+    pub actual: Option<Backend>,
+    pub reason: String,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Plan {
+    #[serde(default)]
+    pub backend: Backend,
     pub host: Identity,
     #[serde(with = "crate::state::path")]
     pub home: PathBuf,
@@ -94,6 +120,8 @@ type Rules = Arc<Mutex<HashMap<Collision, Decision>>>;
 
 #[derive(Clone, Default)]
 pub struct Progress {
+    pub estimated: Option<u64>,
+    pub route: Route,
     pub stage: &'static str,
     pub discovered: usize,
     pub completed: usize,
@@ -113,6 +141,10 @@ struct Control {
 
 #[derive(Default)]
 pub struct Report {
+    pub route: Route,
+    pub offer_sftp: bool,
+    pub unchanged: usize,
+    pub stats: Option<rsync::Stats>,
     pub completed: usize,
     pub bytes: u64,
     pub skipped: usize,
@@ -267,6 +299,16 @@ impl Job {
             self.apply_all = false;
         }
     }
+    pub fn switch_to_sftp(&mut self) {
+        if self
+            .result
+            .as_ref()
+            .is_some_and(|r| r.offer_sftp && r.retryable())
+        {
+            self.plan.backend = Backend::Sftp;
+            self.retry();
+        }
+    }
     pub fn retry(&mut self) {
         if self
             .result
@@ -323,6 +365,7 @@ impl Job {
 
 #[derive(Default)]
 pub struct Queue {
+    pub backend: Backend,
     pub jobs: Vec<Job>,
     pub writer: Option<Writer>,
     batch: u64,
@@ -358,6 +401,7 @@ impl Queue {
         for &i in &selection.rows {
             let entry = src.listing.as_ref().unwrap().entries[i].clone();
             let plan = Plan {
+                backend: self.backend,
                 host: host.clone(),
                 home: panels[1].home.clone(),
                 local_id: local_id.clone(),
@@ -383,7 +427,34 @@ impl Queue {
         plan.host = host.clone();
         self.batch += 1;
         let mut job = Job::new(plan, self.batch, Rules::default());
-        job.register(self.writer.as_ref());
+        if let Some(c) = &record.current
+            && c.backend == Backend::Rsync
+        {
+            job.prior = Some(Report {
+                destination: job.plan.dst.clone(),
+                route: Route {
+                    actual: Some(Backend::Rsync),
+                    reason: "上次 rsync 中断，先核对再决定".into(),
+                },
+                review: Some((
+                    Item {
+                        src: c.source.clone(),
+                        dst: c.destination.clone(),
+                    },
+                    Some(c.temporary.clone()),
+                )),
+                rescan: true,
+                ..Default::default()
+            });
+            if let Some(writer) = &self.writer {
+                let Ok(ticket) = writer.register_record(record.clone()) else {
+                    return false;
+                };
+                job.ticket = Some(ticket);
+            }
+        } else {
+            job.register(self.writer.as_ref());
+        }
         if job.result.is_some() {
             return false;
         }

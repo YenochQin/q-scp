@@ -33,6 +33,7 @@ impl Browser {
                 interrupted,
             }) => {
                 self.split = settings.split;
+                self.queue.backend = settings.backend;
                 self.state.local = settings.local;
                 self.state.records = interrupted;
                 if let Some(server) = &mut self.server {
@@ -59,6 +60,7 @@ impl Browser {
         }
         server.remember(&self.panels[1]);
         store.save(Settings {
+            backend: self.queue.backend,
             local: self.state.local.clone(),
             hosts: server
                 .history
@@ -175,7 +177,7 @@ pub(super) fn recovery(
         .min(max_height);
     ui.popover(&trigger).w(530).children(|ui| {
         ui.heading("中断的传输");
-        ui.text("请连接原服务器。从头重传会重新检查同名项，保留原临时文件。")
+        ui.text("请连接原服务器。rsync 中断后先核对，重传会保留原临时项。")
             .text_sm();
         ui.scroll().w_fill().h(height).gap(8).children(|ui| {
             for (i, (_, record)) in state.records.iter().enumerate() {
@@ -215,7 +217,15 @@ pub(super) fn recovery(
                         }
                         ui.row().gap(6).children(|ui| {
                             if ui
-                                .button("从头重传")
+                                .button(
+                                    if record.current.as_ref().is_some_and(|c| {
+                                        c.backend == crate::transfer::Backend::Rsync
+                                    }) {
+                                        "核对 rsync"
+                                    } else {
+                                        "从头重传"
+                                    },
+                                )
                                 .primary()
                                 .small()
                                 .disabled(host.is_none())

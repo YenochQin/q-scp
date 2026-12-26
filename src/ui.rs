@@ -4,7 +4,7 @@ mod drag;
 mod places;
 mod server;
 mod tasks;
-use crate::transfer::Queue;
+use crate::transfer::{Backend, Queue};
 
 #[derive(Default, PartialEq)]
 enum Exit {
@@ -785,6 +785,7 @@ impl App for Browser {
                 && self.panels[i].check(&self.panels[1 - i]).is_ok()
         });
         let left_width = self.split.clamp(285., (available - 285.).max(285.));
+        let was_backend = self.queue.backend;
         let [left, right] = &mut self.panels;
         let [a, b] = &mut actions;
         ui.column().fill().p(16).gap(12).children(|ui| {
@@ -811,9 +812,23 @@ impl App for Browser {
                         .tooltip(warning);
                 }
                 ui.spacer();
-                ui.text("Ctrl+L  路径      Tab  切换      F5  复制")
-                    .muted()
-                    .text_sm();
+                if browsing {
+                    ui.segmented(&mut self.queue.backend)
+                        .small()
+                        .aria_label("新任务的传输方式")
+                        .children(|bar| {
+                            for choice in [Backend::Auto, Backend::Sftp, Backend::Rsync] {
+                                bar.item(choice, choice.label());
+                            }
+                        });
+                }
+                ui.text(if width >= 1000. {
+                    "Ctrl+L  路径      Tab  切换      F5  复制"
+                } else {
+                    "F5  复制"
+                })
+                .muted()
+                .text_sm();
             });
             ui.resizable(&mut self.split)
                 .min(285)
@@ -932,7 +947,17 @@ impl App for Browser {
                 tasks::draw(ui, &mut self.queue);
             } else {
                 let detail = if browsing && self.status.is_empty() {
-                    "复制目录包含隐藏项 · 如两端共享存储，请先确认源与目标不重叠"
+                    match self.queue.backend {
+                        Backend::Sftp => {
+                            "复制目录包含隐藏项 · 如两端共享存储，请先确认源与目标不重叠"
+                        }
+                        Backend::Rsync => {
+                            "rsync 适用于普通文件及单层文件目录 · 不满足条件时可手动改用 SFTP"
+                        }
+                        Backend::Auto => {
+                            "自动 · 单层小文件目录及大文件上传按条件使用 rsync，其余使用 SFTP"
+                        }
+                    }
                 } else {
                     &self.status
                 };
@@ -975,7 +1000,7 @@ impl App for Browser {
                 }
             }
         }
-        if self.panels.iter().any(|p| p.changed) {
+        if was_backend != self.queue.backend || self.panels.iter().any(|p| p.changed) {
             self.save_state();
             for p in &mut self.panels {
                 p.changed = false;
