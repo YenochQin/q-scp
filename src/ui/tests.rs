@@ -55,6 +55,54 @@ impl Fixture {
 }
 
 #[test]
+fn local_address_clear_type_paste_and_reveal_file() {
+    let mut f = hosts_fixture();
+    let home = f.app.panels[0].path().to_owned();
+    let folder = home.join("实验 数据");
+    std::fs::create_dir(&folder).unwrap();
+    for i in 0..100 {
+        std::fs::write(folder.join(format!("{i:03}.txt")), "").unwrap();
+    }
+    let file = folder.join("结果 1");
+    std::fs::write(&file, "done").unwrap();
+    std::fs::write(folder.join(".hidden"), "").unwrap();
+    f.click(412., 136.);
+    assert!(f.app.panels[0].address.is_empty());
+    f.ctx.input.text.push_str("实验 数据");
+    f.frame();
+    assert_eq!(f.app.panels[0].address, "实验 数据");
+    f.key(Key::Escape);
+    assert_eq!(PathBuf::from(&f.app.panels[0].address), home);
+
+    f.click(412., 136.);
+    f.ctx.input.push_shortcut(Shortcut::command('v'));
+    f.ctx.input.text.push_str(file.to_str().unwrap());
+    f.frame();
+    assert_eq!(f.app.panels[0].path(), home);
+    f.click(460., 136.);
+    let p = &f.app.panels[0];
+    assert_eq!(p.path(), folder, "{:?}", p.error);
+    assert!(p.ready() && p.scroll.0 > 0);
+    assert_eq!(p.selected, [100].into());
+    assert_eq!(p.cursor, Some(100));
+    assert_eq!(p.back, [home]);
+
+    f.edit_path(".hidden");
+    f.key(Key::Enter);
+    let p = &f.app.panels[0];
+    assert!(p.hidden && p.ready());
+    assert_eq!(p.selected, [0].into());
+    assert_eq!(p.back.len(), 1);
+
+    f.edit_path("missing");
+    f.key(Key::Enter);
+    let p = &f.app.panels[0];
+    assert!(p.error.is_some());
+    assert_eq!(p.path(), folder);
+    assert_eq!(p.address, "missing");
+}
+
+#[test]
 fn server_address_clear_keeps_focus_for_typing_and_pasting() {
     let mut f = Fixture::new();
     f.click(1006., 134.);
@@ -780,8 +828,8 @@ fn changed_target_or_connection_invalidates_drag() {
         },
     ];
     let right = &mut f.app.panels[1];
-    let req = right.begin("/archive".into(), Move::Visit, false);
-    let result = req.local_list(|_| {});
+    let mut req = right.begin("/archive".into(), Move::Visit, false);
+    let result = req.local_list(|_, _| {});
     right.complete(req, result);
     assert!(d.finish(&f.app.panels, &actions).is_err());
     let d = Drag::start_pair(f.app.panels.each_ref(), origin);
@@ -858,10 +906,10 @@ fn local_large_directory_frames() {
         for _ in 0..3 {
             f.app.panels[0] = Panel::at(Endpoint::Desktop, scratch.path().to_owned());
             let panel = &mut f.app.panels[0];
-            let req = panel.begin(scratch.path().to_owned(), Move::Refresh, false);
+            let mut req = panel.begin(scratch.path().to_owned(), Move::Refresh, false);
             let mut first = None;
             let start = Instant::now();
-            let result = req.local_list(|preview| {
+            let result = req.local_list(|req, preview| {
                 assert!(preview.partial);
                 assert_eq!(preview.entries.len(), 64);
                 f.app.panels[0].complete(req.clone(), Ok(preview));

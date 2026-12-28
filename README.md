@@ -4,7 +4,7 @@
 
 q-scp is a dual-pane SFTP file manager for Linux, built with Rust, CPUI and Tokio. Browse local files on the left and SSH servers on the right. Keep several servers connected in separate tabs and copy files or directories between your computer and the active server.
 
-**Current release candidate** · `0.3.0-rc.3` · Linux x86_64 · glibc 2.43 or later
+**Current release candidate** · `0.3.0-rc.4` · Linux x86_64 · glibc 2.43 or later
 
 ## Installation and quick start
 
@@ -19,10 +19,10 @@ The following guides are in Chinese.
 From the repository root, run the following command after building the Arch package with `python3 scripts/package.py --arch`. If the package already exists, skip the build.
 
 ```fish
-sudo pacman -U target/dist/0.3.0-rc.3/q-scp-0.3.0rc3-1-x86_64.pkg.tar.zst
+sudo pacman -U target/dist/0.3.0-rc.4/q-scp-0.3.0rc4-1-x86_64.pkg.tar.zst
 ```
 
-The output directory uses the release version `0.3.0-rc.3`. The Arch package filename uses `0.3.0rc3-1`. If you downloaded the package separately, run `sudo pacman -U ./q-scp-0.3.0rc3-1-x86_64.pkg.tar.zst` from the download directory.
+The output directory uses the release version `0.3.0-rc.4`. The Arch package filename uses `0.3.0rc4-1`. If you downloaded the package separately, run `sudo pacman -U ./q-scp-0.3.0rc4-1-x86_64.pkg.tar.zst` from the download directory.
 
 ### Start q-scp
 
@@ -72,8 +72,8 @@ Preferences live in `$XDG_CONFIG_HOME/q-scp/servers.json`, normally `~/.config/q
 
 ## Paths, completion and favorites
 
-- Press **Ctrl+L** to select the current address, or click **×** in the server address bar to clear it. Type or paste an absolute path, a relative path, `~` or `~/directory`. Press **Enter** or click **Go**. Paths are never executed as shell commands.
-- **Paste a remote file path** to open its parent directory and scroll to the selected file. For a regular file whose name starts with a dot, q-scp also turns on hidden files. Press **F5** to download the selection into the open local directory.
+- Press **Ctrl+L** to select the current address, or click **×** in either address bar to clear it. Type or paste an absolute path, a relative path, `~` or `~/directory`. Press **Enter** or click **Go**. Paths are never executed as shell commands.
+- **Paste a local or remote file path** to open its parent directory and scroll to the selected file. For a regular file whose name starts with a dot, q-scp also turns on hidden files. Press **F5** to upload from the left pane or download from the right pane into the directory open on the opposite side.
 - Type a directory prefix and press **Tab** to accept the first suggestion, or click a suggestion. Press **Enter** to navigate or **Esc** to cancel. Completion uses the current listing and the last queried parent first. Remote queries start after about 200 ms of inactivity. Suggestions exclude regular files and symbolic links.
 - Click **Favorites** beside a pane title to save the current directory, open or remove a favorite, or clear that pane's back and forward history. In narrow windows, look for a bookmark or star icon.
 - q-scp stores favorites, the last directory, hidden-file visibility, scroll position and two history stacks of up to 128 entries each, separately for the local pane and each server. It prefills the last successful address and port without connecting. After login, it matches saved records against the connection settings and resolved user, host and port.

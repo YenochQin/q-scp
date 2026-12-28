@@ -4,8 +4,8 @@ use std::os::unix::fs::symlink;
 #[cfg(target_os = "linux")]
 use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
-fn finish(p: &mut Panel, req: Request) {
-    let result = req.local_list(|_| {});
+fn finish(p: &mut Panel, mut req: Request) {
+    let result = req.local_list(|_, _| {});
     p.complete(req, result);
 }
 

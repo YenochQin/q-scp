@@ -146,7 +146,8 @@ impl Browser {
         let tx = self.tx.clone();
         let wake = ui.waker();
         self.runtime.spawn_blocking(move || {
-            let result = request.local_list(|preview| {
+            let mut request = request;
+            let result = request.local_list(|request, preview| {
                 let _ = tx.send(Event::Listed(side, request.clone(), Ok(preview)));
                 wake.wake();
             });
@@ -625,18 +626,17 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
         let addr = ui.row().w_fill().gap(5).children(|ui| {
             let revert =
                 p.completion.focused && ui.input().preedit.is_empty() && ui.take_key(Key::Escape);
-            let field = ui
+            let addr = ui
                 .text_input(&mut p.address)
                 .w_fill()
-                .disabled(address_blocked);
-            let addr = if side == 1 {
-                field
-                    .clearable()
-                    .placeholder(tr!("输入或粘贴服务器路径", "Enter or paste a server path"))
-            } else {
-                field
-            }
-            .response();
+                .disabled(address_blocked)
+                .clearable()
+                .placeholder(if side == 0 {
+                    tr!("输入或粘贴本机路径", "Enter or paste a local path")
+                } else {
+                    tr!("输入或粘贴服务器路径", "Enter or paste a server path")
+                })
+                .response();
             drag::target(ui, &addr, Zone::Current, &mut action);
             if edit && !address_blocked {
                 ui.focus(&addr);

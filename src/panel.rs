@@ -35,7 +35,31 @@ pub struct Request {
 }
 
 impl Request {
-    pub fn local_list(&self, preview: impl FnOnce(Listing)) -> io::Result<Listing> {
+    pub fn reveal_file(&mut self) -> bool {
+        let Some(name) = self.path.file_name() else {
+            return false;
+        };
+        self.hidden |= name.as_encoded_bytes().starts_with(b".");
+        self.movement = Move::Reveal(name.to_owned());
+        self.path.pop()
+    }
+
+    pub fn local_list(&mut self, preview: impl FnOnce(&Self, Listing)) -> io::Result<Listing> {
+        match self.read_directory(|list| preview(self, list)) {
+            Err(e)
+                if e.kind() == io::ErrorKind::NotADirectory
+                    && matches!(self.movement, Move::Address)
+                    && self.reveal_file() =>
+            {
+                // Only publish the complete parent listing. Panel::complete checks
+                // the exact name and regular-file type before changing directories.
+                self.read_directory(|_| {})
+            }
+            result => result,
+        }
+    }
+
+    fn read_directory(&self, preview: impl FnOnce(Listing)) -> io::Result<Listing> {
         match &self.endpoint {
             Endpoint::Demo(root) => root.list(&self.path, self.hidden, preview),
             Endpoint::Desktop => local::desktop(&self.path, self.hidden, preview),
@@ -153,10 +177,11 @@ impl Panel {
         } else {
             self.path().to_owned()
         };
-        let movement = if matches!(self.endpoint, Endpoint::Remote(_))
-            && edited
-            && !self.address.ends_with('/')
-        {
+        let directory_only = self.address.ends_with('/')
+            || (cfg!(windows)
+                && self.space() == crate::paths::Space::Local
+                && self.address.ends_with('\\'));
+        let movement = if edited && !directory_only {
             Move::Address
         } else {
             Move::Visit

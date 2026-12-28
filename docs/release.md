@@ -1,21 +1,27 @@
 # M6 · Linux 发布候选验证
 
-本地候选版本为 **0.3.0-rc.3**，Arch 软件包版本为 **0.3.0rc3-1**。本次范围为本地构建、安装和回归验证。未上传软件包、创建外部 Release 或修改系统安装。面向使用者的说明见[用户指南](user-guide.md)和[问题清单](known-issues.md)。
+本地候选版本为 **0.3.0-rc.4**，Arch 软件包版本为 **0.3.0rc4-1**。本次范围为本地构建、安装和回归验证。未上传软件包、创建外部 Release 或修改系统安装。面向使用者的说明见[用户指南](user-guide.md)和[问题清单](known-issues.md)。
 
 ## 交付物
 
-运行打包命令后在仓库的 `target/dist/0.3.0-rc.3/` 中取得下列文件。该目录属于构建输出，执行 `cargo clean` 前请另存需要保留的文件。
+运行打包命令后在仓库的 `target/dist/0.3.0-rc.4/` 中取得下列文件。该目录属于构建输出，执行 `cargo clean` 前请另存需要保留的文件。
 
 | 文件 | 用途 |
 |---|---|
-| `q-scp-0.3.0-rc.3-linux-x86_64.tar.gz` | 解压运行或使用 install.py 安装到当前用户，含安装说明 |
-| `q-scp-0.3.0rc3-1-x86_64.pkg.tar.zst` | Arch/CachyOS 本机包，含桌面入口、图标、文档和第三方声明 |
+| `q-scp-0.3.0-rc.4-linux-x86_64.tar.gz` | 解压运行或使用 install.py 安装到当前用户，含安装说明 |
+| `q-scp-0.3.0rc4-1-x86_64.pkg.tar.zst` | Arch/CachyOS 本机包，含桌面入口、图标、文档和第三方声明 |
 | `PKGBUILD` | 供 makepkg 使用，引用同一目录的压缩包并锁定其摘要 |
 | `SHA256SUMS` | 对比三项产物的完整性，不提供发布者身份认证 |
 
 两种包包含同一份 Release 程序。使用 [Desktop Entry 规范](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)的 Exec 参数规则处理用户安装路径，程序的 Wayland app_id、X11 WM_CLASS 和桌面文件基名均为 `q-scp`。菜单还提供本机演示操作。
 
-## 验证环境
+## RC.4 增量
+
+- 本机和服务器地址栏均可一键清空、输入或粘贴路径。提交普通文件路径后自动打开父目录、滚动并选中文件。按 F5 可上传或下载。
+- 在「主页 → 设置 / Settings」切换简体中文与英文，保存后立即生效并记住选择。安装包内提供中英文 README。
+- Linux 混合桌面在本机 XWayland 可用时优先使用它，减少窗口与剪贴板读取不同步的问题。
+
+## 历史验证环境
 
 | 组件 | 实测组合 |
 |---|---|
@@ -51,14 +57,14 @@ Linux 客户端仅使用 SFTP。安装包和启动检查只要求系统 SSH 客�
 
 ## 复现命令
 
-使用普通账号，在仓库根目录运行。构建工具需要 Rust、Python 3.12 及以上、binutils、desktop-file-utils、makepkg、pacman、fakeroot、bsdtar 和 zstd。全套测试还需要前述 SSH 组件、/usr/lib/ssh/sftp-server 和可用的回环端口及 Unix 套接字。图形检查另需 KWin、XWayland、xprop、libX11、libXtst、D-Bus、GIO 和中文字体。首次在空 Cargo 缓存中构建时先获取锁定依赖。
+使用普通账号，在仓库根目录运行。构建工具需要 Rust、Python 3.12 及以上、binutils、desktop-file-utils、makepkg、pacman、fakeroot、bsdtar 和 zstd。全套测试还需要前述 SSH 组件、/usr/lib/ssh/sftp-server 和可用的回环端口及 Unix 套接字。图形检查另需 KWin、XWayland、xprop、libX11、libXtst、D-Bus、GIO、PyGObject、GTK 3 和中文字体。首次在空 Cargo 缓存中构建时先获取锁定依赖。
 
 ```fish
 cargo fetch --locked --target x86_64-unknown-linux-gnu
 cargo fmt --check
 cargo clippy --locked --offline --all-targets -- -D warnings
 cargo test --release --locked --offline --all-targets -- --include-ignored
-env SOURCE_DATE_EPOCH=1798295287 python3 scripts/package.py --arch
+env SOURCE_DATE_EPOCH=1798465755 python3 scripts/package.py --arch
 python3 scripts/verify-release.py --desktop
 ```
 

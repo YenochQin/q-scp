@@ -264,7 +264,8 @@ def test_transfers():
     data = data / "new path"
     data.mkdir()
     (data.parent / "result.txt").rename(data / "result.txt")
-    for value in ("old-command", "~/projects/new path/result.txt"):
+
+    def paste_address(x, y, value):
         owner = subprocess.Popen(["/usr/bin/python3", "-c", """
 import gi, sys
 gi.require_version("Gtk", "3.0")
@@ -278,13 +279,15 @@ Gtk.main()
         try:
             check(select.select([owner.stdout], [], [], 5)[0] and owner.stdout.readline() == b"ready\n",
                   "clipboard owner failed to start")
-            desktop.click(1006, 167)
+            desktop.click(x, y)
             desktop.paste()
-            if value == "old-command":
-                desktop.key("Escape")
         finally:
             owner.terminate()
             owner.wait(timeout=5)
+
+    paste_address(1006, 167, "old-command")
+    desktop.key("Escape")
+    paste_address(1006, 167, "~/projects/new path/result.txt")
     desktop.key("Return")
     time.sleep(.5)
     desktop.key("F5")
@@ -303,6 +306,14 @@ Gtk.main()
     time.sleep(.6)
     check((payload / "中文 file.bin").read_bytes() == contents and (data / "result.txt").is_file(),
           "source retention")
+    paste_address(412, 136, str(payload / "中文 file.bin"))
+    desktop.key("Return")
+    time.sleep(.5)
+    desktop.key("F5")
+    local_upload = data / "中文 file.bin"
+    wait_for(local_upload.is_file, "upload file selected via local address bar")
+    check(local_upload.read_bytes() == contents, "local address selected the wrong file")
+    print("PASS local clipboard path, file selection and F5 upload", flush=True)
     wait_for(lambda: not list(state.parent.glob("task-*.json")), "completed journal cleanup")
     print("PASS updated clipboard path, server card, configured local/remote defaults, forced SFTP upload, download and SHA-256", flush=True)
     desktop.close()

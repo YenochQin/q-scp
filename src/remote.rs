@@ -254,16 +254,9 @@ async fn list(
                 Err(Error::SftpError(..)) => return Ok(Err(original)),
                 Err(_) => return Err(Failure::Disconnected),
             };
-            let Some(name) = req
-                .path
-                .file_name()
-                .filter(|_| attr.file_type().is_some_and(|t| t.is_file()))
-            else {
+            if !attr.file_type().is_some_and(|t| t.is_file()) || !req.reveal_file() {
                 return Ok(Err(original));
-            };
-            req.hidden |= name.as_encoded_bytes().starts_with(b".");
-            req.movement = Move::Reveal(name.to_owned());
-            req.path.pop();
+            }
             match sftp.fs().open_dir(&req.path).await {
                 Ok(dir) => dir,
                 Err(e) => return Ok(Err(directory_error(e)?)),

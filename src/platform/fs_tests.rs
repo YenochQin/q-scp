@@ -207,8 +207,8 @@ fn recovery_never_redirects_an_unavailable_local_volume() {
     let mut panel = Panel::at(Endpoint::Desktop, home.clone());
     let configured = panel.start_path(None, volume.to_str().unwrap());
     assert_eq!(configured, volume);
-    let request = panel.begin(configured, Move::Visit, false);
-    let result = request.local_list(|_| {});
+    let mut request = panel.begin(configured, Move::Visit, false);
+    let result = request.local_list(|_, _| {});
     panel.complete(request, result);
     assert!(panel.error.unwrap().contains("起始目录"));
     assert!(panel.listing.is_none());
