@@ -16,7 +16,10 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
 fn unsupported() -> Error {
     Error::new(
         ErrorKind::Unsupported,
-        "Windows 安全写入尚未启用，当前仅支持浏览",
+        tr!(
+            "Windows 安全写入尚未启用，当前仅支持浏览",
+            "Safe writes on Windows are unavailable. Browsing only."
+        ),
     )
 }
 fn reparse(m: &Metadata) -> bool {
@@ -53,7 +56,10 @@ pub struct Directory(PathBuf);
 impl Directory {
     pub fn browse(path: &Path) -> Result<Self> {
         if reparse(&fs::symlink_metadata(path)?) {
-            return Err(Error::other("暂不浏览重解析点"));
+            return Err(Error::other(tr!(
+                "暂不浏览重解析点",
+                "Cannot browse reparse points"
+            )));
         }
         Ok(Self(path.to_owned()))
     }
@@ -76,7 +82,10 @@ pub fn read_config(path: &Path) -> Result<File> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     if reparse(&f.metadata()?) {
-        return Err(Error::other("不读取重解析点"));
+        return Err(Error::other(tr!(
+            "不读取重解析点",
+            "Cannot read reparse points"
+        )));
     }
     Ok(f)
 }

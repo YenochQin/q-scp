@@ -1,5 +1,5 @@
 use super::{
-    Collision, Conflict, Control, Decision, Item, Plan, Progress, Report, Rules,
+    Collision, Conflict, Control, Decision, Item, Note, Plan, Progress, Report, Rules,
     io::{self, Children, Folder, Side, Stream, uncertain},
 };
 use crate::{
@@ -76,14 +76,14 @@ pub(super) fn execute(
         };
         tokio::select! {
             result = Transport::transfer(&plan.host, &plan.home) => result,
-            _ = stop => Err(Error::other("已取消连接")),
+            _ = stop => Err(Error::other(tr!("已取消连接", "Connection cancelled"))),
         }
     });
     let (connection, sftp) = match open {
         Ok(v) => v,
         Err(err) => {
             report.cancelled = control.cancelled.load(Ordering::Relaxed);
-            report.notes.push(err.to_string());
+            report.notes.push(Note::Attempt(err.to_string()));
             if report.failures.is_empty() && !report.needs_review() {
                 report.failures.push(Item::from(&plan));
             }
@@ -141,13 +141,16 @@ impl Worker<'_> {
 
     fn check(&self) -> Result<()> {
         if self.control.cancelled.load(Ordering::Relaxed) {
-            Err(Error::new(ErrorKind::Interrupted, "已取消"))
+            Err(Error::new(
+                ErrorKind::Interrupted,
+                tr!("已取消", "Cancelled"),
+            ))
         } else {
             Ok(())
         }
     }
-    fn publish(&mut self, stage: &'static str, force: bool) {
-        self.progress.stage = stage;
+    fn publish(&mut self, stage: fn() -> &'static str, force: bool) {
+        self.progress.stage = Some(stage);
         let elapsed = self.tick.elapsed().as_secs_f64();
         if !force && elapsed < 0.125 {
             return;
@@ -167,30 +170,33 @@ impl Worker<'_> {
     }
 
     fn run(&mut self) {
-        self.publish("准备", true);
+        self.publish(|| tr!("准备", "Preparing"), true);
         if let Err(e) = self.plan.check_local_parent() {
-            self.report.notes.push(e.to_string());
+            self.report.notes.push(Note::Attempt(e.to_string()));
             if self.report.failures.is_empty() {
                 self.report.failures.push(Item::from(self.plan));
             }
             return;
         }
         if let Some((item, temp)) = self.report.review.clone() {
-            self.publish("核对中", true);
+            self.publish(|| tr!("核对中", "Reviewing"), true);
             match self.inspect(&item, temp.as_deref()) {
                 Ok(detail) => {
-                    self.report.notes.insert(0, detail);
+                    self.report.notes.insert(0, Note::Attempt(detail));
                     self.report.review = None;
                     self.report.reviewed = true;
                     self.report.failures.push(item);
                 }
-                Err(e) => self.report.notes.push(format!("核对失败 · {e}")),
+                Err(e) => self
+                    .report
+                    .notes
+                    .push(Note::Attempt(trf!("核对失败 · {e}", "Review failed · {e}"))),
             }
             return;
         }
         // The enqueue record must be durable before the first destination mutation.
         if let Err(e) = self.checkpoint(None) {
-            self.report.notes.push(e.to_string());
+            self.report.notes.push(Note::Attempt(e.to_string()));
             if self.report.failures.is_empty() {
                 self.report.failures.push(Item::from(self.plan));
             }
@@ -212,9 +218,7 @@ impl Worker<'_> {
         self.progress.completed = self.report.completed;
         self.progress.bytes = self.report.bytes;
         self.previous = self.report.bytes;
-        self.report.notes.retain(|n| {
-            n.starts_with("请检查临时项") || n.starts_with("跳过 ") || n.contains("属性未保留")
-        });
+        self.report.notes.retain(|n| matches!(n, Note::Keep(_)));
         for item in pending {
             if self.report.needs_review() {
                 self.report.failures.push(item);
@@ -237,16 +241,24 @@ impl Worker<'_> {
                     "{} · {:?} · {} B",
                     shown(p),
                     e.kind,
-                    e.size.map_or_else(|| "未知".to_owned(), |s| s.to_string())
+                    e.size
+                        .map_or_else(|| tr!("未知", "Unknown").to_owned(), |s| s.to_string())
                 ),
-                None => format!("{} · 不存在", shown(p)),
+                None => trf!("{} · 不存在", "{} · missing", shown(p)),
             })
         };
-        let mut detail = format!("已重新读取 · {}", describe(&item.dst)?);
+        let mut detail = trf!("已重新读取 · {}", "Checked · {}", describe(&item.dst)?);
         if let Some(path) = temp {
-            detail.push_str(&format!(" · 临时项 {}", describe(path)?));
+            detail.push_str(&trf!(
+                " · 临时项 {}",
+                " · temporary item {}",
+                describe(path)?
+            ));
         }
-        Ok(format!("{detail} · 未确认内容，请核实后再决定是否重传"))
+        Ok(trf!(
+            "{detail} · 未确认内容，请核实后再决定是否重传",
+            "{detail} · Verify the contents before deciding whether to retry"
+        ))
     }
 
     fn walk(&mut self, root: Item) {
@@ -258,7 +270,7 @@ impl Worker<'_> {
             }
             if let Some(mut item) = next.take() {
                 self.progress.discovered += 1;
-                self.publish("扫描中", false);
+                self.publish(|| tr!("扫描中", "Scanning"), false);
                 match self.process(&mut item, stack.len()) {
                     Ok(Some(children)) => stack.push(Frame { item, children }),
                     Ok(None) => {}
@@ -266,20 +278,24 @@ impl Worker<'_> {
                         if self.check().is_err() && !self.report.needs_review() {
                             break;
                         }
-                        self.report.notes.push(format!(
+                        self.report.notes.push(Note::Attempt(format!(
                             "{} → {} · {e}",
                             shown(&item.src),
                             shown(&item.dst)
-                        ));
+                        )));
                         if !self.report.needs_review() {
                             self.report.failures.push(item);
                         }
                         if self.report.needs_review() || uncertain(&e) {
                             if !stack.is_empty() {
                                 self.report.rescan = true;
-                                self.report
-                                    .notes
-                                    .push("目录未扫描完，重新执行时请合并并跳过已提交项".into());
+                                self.report.notes.push(Note::Attempt(
+                                    tr!(
+                                        "目录未扫描完，重新执行时请合并并跳过已提交项",
+                                        "Scan incomplete. Merge and skip committed items on retry."
+                                    )
+                                    .into(),
+                                ));
                             }
                             break;
                         }
@@ -298,9 +314,11 @@ impl Worker<'_> {
                     stack.pop();
                 }
                 Err(e) => {
-                    self.report
-                        .notes
-                        .push(format!("读取目录 {} · {e}", shown(&frame.item.src)));
+                    self.report.notes.push(Note::Attempt(trf!(
+                        "读取目录 {} · {e}",
+                        "Reading directory {} · {e}",
+                        shown(&frame.item.src)
+                    )));
                     self.report.failures.push(stack.pop().unwrap().item);
                 }
             }
@@ -309,9 +327,11 @@ impl Worker<'_> {
 
     fn skip(&mut self, item: &Item, reason: &str) {
         self.report.skipped += 1;
-        self.report
-            .notes
-            .push(format!("跳过 {} · {reason}", shown(&item.src)));
+        self.report.notes.push(Note::Keep(trf!(
+            "跳过 {} · {reason}",
+            "Skipped {} · {reason}",
+            shown(&item.src)
+        )));
     }
 
     fn done(&mut self, bytes: u64) {
@@ -339,7 +359,7 @@ impl Worker<'_> {
             to: to.clone(),
         });
         self.progress.conflict = Some(prompt.clone());
-        self.publish("等待处理", true);
+        self.publish(|| tr!("等待处理", "Waiting"), true);
         let decision = loop {
             self.check()?;
             let answer = self
@@ -357,7 +377,7 @@ impl Worker<'_> {
             std::thread::sleep(Duration::from_millis(40));
         };
         self.progress.conflict = None;
-        self.publish("准备", true);
+        self.publish(|| tr!("准备", "Preparing"), true);
         Ok(decision)
     }
 
@@ -371,14 +391,15 @@ impl Worker<'_> {
                 && item.dst != item.src
                 && item.dst.starts_with(&item.src))
         {
-            return Err(Error::other(
+            return Err(Error::other(tr!(
                 "两端路径相同或嵌套，无法排除共享挂载上的自复制",
-            ));
+                "Paths overlap. Copying could overwrite the source on shared storage."
+            )));
         }
         if let Some(to) = &existing {
             match self.decide(item, from, to)? {
                 Decision::Skip => {
-                    self.skip(item, "同名");
+                    self.skip(item, tr!("同名", "Name conflict"));
                     return Ok(Permit::Skip);
                 }
                 Decision::KeepBoth => {
@@ -404,7 +425,10 @@ impl Worker<'_> {
 
     fn process(&mut self, item: &mut Item, depth: usize) -> Result<Option<Children>> {
         if depth > 128 {
-            return Err(Error::other("超过 128 层目录限制"));
+            return Err(Error::other(tr!(
+                "超过 128 层目录限制",
+                "Directory depth exceeds 128 levels"
+            )));
         }
         self.plan.check_local_parent()?;
         if !self.plan.upload {
@@ -413,12 +437,18 @@ impl Worker<'_> {
         let src = self.src.folder(parent(&item.src))?;
         let from = src
             .stat(name(&item.src))?
-            .ok_or_else(|| Error::other("源项目不存在"))?;
+            .ok_or_else(|| Error::other(tr!("源项目不存在", "Source item not found")))?;
         if self.first_attempt && item.src == self.plan.src && from != self.plan.entry {
-            return Err(Error::other("入队后源项目发生变化，请重试"));
+            return Err(Error::other(tr!(
+                "入队后源项目发生变化，请重试",
+                "Source changed after queuing. Retry."
+            )));
         }
         if matches!(from.kind, Kind::Unknown | Kind::Unsupported) {
-            self.skip(item, "特殊文件或未知类型");
+            self.skip(
+                item,
+                tr!("特殊文件或未知类型", "Special file or unknown type"),
+            );
             return Ok(None);
         }
         let dst = self.dst.folder(parent(&item.dst))?;
@@ -431,7 +461,10 @@ impl Worker<'_> {
         if src.stat(name(&item.src))?.as_ref() != Some(&from)
             || dst.stat(name(&item.dst))? != existing
         {
-            return Err(Error::other("源或目标在准备期间变化，请重试"));
+            return Err(Error::other(tr!(
+                "源或目标在准备期间变化，请重试",
+                "Source or destination changed during preparation. Retry."
+            )));
         }
         match from.kind {
             Kind::Directory => {
@@ -452,13 +485,19 @@ impl Worker<'_> {
                     .components()
                     .count();
                 if !safe_link(&text, level) {
-                    self.skip(item, "链接可能指向目标树之外");
+                    self.skip(
+                        item,
+                        tr!(
+                            "链接可能指向目标树之外",
+                            "Link may point outside the destination tree"
+                        ),
+                    );
                 } else {
                     let result = dst.symlink(&text, name(&item.dst));
                     match self.mutation(item, None, result) {
                         Ok(()) => self.done(0),
                         Err(e) if e.kind() == ErrorKind::Unsupported => {
-                            self.skip(item, "不支持符号链接")
+                            self.skip(item, tr!("不支持符号链接", "Symbolic links unsupported"))
                         }
                         Err(e) => return Err(e),
                     }
@@ -474,9 +513,11 @@ impl Worker<'_> {
         if result.as_ref().is_err_and(uncertain) {
             self.report.review = Some((item.clone(), temp.map(Path::to_owned)));
             if let Some(path) = temp {
-                self.report
-                    .notes
-                    .push(format!("请检查临时项 {}", shown(path)));
+                self.report.notes.push(Note::Keep(trf!(
+                    "请检查临时项 {}",
+                    "Check temporary item {}",
+                    shown(path)
+                )));
             }
         }
         result
@@ -492,7 +533,7 @@ impl Worker<'_> {
     ) -> Result<()> {
         let mut reader = src.open(&from.name)?;
         if reader.stat(&from.name)? != *from {
-            return Err(Error::other("源文件已变化"));
+            return Err(Error::other(tr!("源文件已变化", "Source file changed")));
         }
         let temp = self
             .plan
@@ -525,28 +566,37 @@ impl Worker<'_> {
             };
             close_in?;
             self.check()?;
-            self.publish("校验中", false);
+            self.publish(|| tr!("校验中", "Verifying"), false);
             self.plan.check_local_parent()?;
             src.recheck(parent(&item.src))?;
             dst.recheck(parent(&item.dst))?;
             if src.stat(&from.name)?.as_ref() != Some(from) || from.size.is_some_and(|n| n != size)
             {
-                return Err(Error::other("传输期间源文件发生变化"));
+                return Err(Error::other(tr!(
+                    "传输期间源文件发生变化",
+                    "Source file changed during transfer"
+                )));
             }
             let staged = dst
                 .stat(name(&temp))?
-                .ok_or_else(|| Error::other("临时文件丢失"))?;
+                .ok_or_else(|| Error::other(tr!("临时文件丢失", "Temporary file missing")))?;
             if owned.as_ref().ok() != Some(&staged)
                 || staged.kind != Kind::File
                 || staged.size != Some(size)
             {
-                return Err(Error::other("目标长度校验失败"));
+                return Err(Error::other(tr!(
+                    "目标长度校验失败",
+                    "Destination length mismatch"
+                )));
             }
             if dst.stat(name(&item.dst))? != existing {
-                return Err(Error::other("提交前目标变化，未覆盖，请重试"));
+                return Err(Error::other(tr!(
+                    "提交前目标变化，未覆盖，请重试",
+                    "Destination changed before commit. Nothing overwritten. Retry."
+                )));
             }
             self.check()?;
-            self.publish("提交中", false);
+            self.publish(|| tr!("提交中", "Committing"), false);
             let linked = self.mutation(
                 item,
                 Some(&temp),
@@ -563,14 +613,19 @@ impl Worker<'_> {
                     return Ok(());
                 }
                 if current.as_ref() != owned.as_ref().ok() {
-                    return Err(Error::other("无法确认临时文件身份"));
+                    return Err(Error::other(tr!(
+                        "无法确认临时文件身份",
+                        "Cannot verify temporary file identity"
+                    )));
                 }
                 dst.remove_temp(name(&temp))
             };
             if let Err(e) = cleanup() {
-                self.report
-                    .notes
-                    .push(format!("请检查临时项 {} · {e}", shown(&temp)));
+                self.report.notes.push(Note::Keep(trf!(
+                    "请检查临时项 {} · {e}",
+                    "Check temporary item {} · {e}",
+                    shown(&temp)
+                )));
             }
         }
         result.map(|_| ())
@@ -587,7 +642,7 @@ impl Worker<'_> {
         let mut size = 0u64;
         let mut last = Instant::now();
         writer.restrict()?;
-        self.publish("传输中", false);
+        self.publish(|| tr!("传输中", "Transferring"), false);
         loop {
             self.check()?;
             let n = reader.read(&mut buf)?;
@@ -595,7 +650,10 @@ impl Worker<'_> {
                 break;
             }
             if from.size.is_some_and(|limit| size + n as u64 > limit) {
-                return Err(Error::other("源文件长度已增加"));
+                return Err(Error::other(tr!(
+                    "源文件长度已增加",
+                    "Source file grew during transfer"
+                )));
             }
             self.check()?;
             writer.write(&buf)?;
@@ -609,16 +667,18 @@ impl Worker<'_> {
                 last = Instant::now();
             }
             self.progress.bytes = self.report.bytes + size;
-            self.publish("传输中", false);
+            self.publish(|| tr!("传输中", "Transferring"), false);
         }
         self.check()?;
         if let Err(e) = writer.attributes(from) {
             if uncertain(&e) {
                 return Err(e);
             }
-            self.report
-                .notes
-                .push(format!("{} · 属性未保留 · {e}", display(&from.name)));
+            self.report.notes.push(Note::Keep(trf!(
+                "{} · 属性未保留 · {e}",
+                "{} · Attributes not preserved · {e}",
+                display(&from.name)
+            )));
         }
         writer.sync()?;
         if checkpoint.confirmed != size {
@@ -653,7 +713,10 @@ fn numbered(
             return Ok(space.replace_name(path, &candidate));
         }
     }
-    Err(Error::other("无法找到空闲文件名"))
+    Err(Error::other(tr!(
+        "无法找到空闲文件名",
+        "No available filename"
+    )))
 }
 
 fn safe_link(text: &Path, level: usize) -> bool {

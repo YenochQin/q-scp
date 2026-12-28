@@ -37,17 +37,23 @@ pub struct Plan {
 impl Plan {
     pub(crate) fn check_local_parent(&self) -> std::io::Result<()> {
         let local = if self.upload { &self.src } else { &self.dst };
-        let path = local
-            .parent()
-            .ok_or_else(|| std::io::Error::other("本机路径无父目录"))?;
+        let path = local.parent().ok_or_else(|| {
+            std::io::Error::other(tr!("本机路径无父目录", "Local path has no parent"))
+        })?;
         let dir = crate::platform::pin(path).map_err(|e| {
             std::io::Error::new(
                 e.kind(),
-                format!("本机目录不可用，请检查挂载和访问权限 · {e}"),
+                trf!(
+                    "本机目录不可用，请检查挂载和访问权限 · {e}",
+                    "Local directory unavailable. Check mounts and permissions · {e}"
+                ),
             )
         })?;
         if dir.identity()? != self.local_id {
-            return Err(std::io::Error::other("本机目录已更换，请重新选择"));
+            return Err(std::io::Error::other(tr!(
+                "本机目录已更换，请重新选择",
+                "Local directory replaced. Select it again."
+            )));
         }
         Ok(())
     }
@@ -118,7 +124,8 @@ type Rules = Arc<Mutex<HashMap<Collision, Decision>>>;
 
 #[derive(Clone, Default)]
 pub struct Progress {
-    pub stage: &'static str,
+    // Resolve the label when drawn, even if the worker is waiting during a language change.
+    pub stage: Option<fn() -> &'static str>,
     pub discovered: usize,
     pub completed: usize,
     pub bytes: u64,
@@ -135,12 +142,27 @@ struct Control {
     answer: Mutex<Option<(Arc<Conflict>, Decision)>>,
 }
 
+/// Retry keeps warnings about completed work, independent of their language.
+#[derive(Debug)]
+pub enum Note {
+    Attempt(String),
+    Keep(String),
+}
+
+impl Note {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Attempt(text) | Self::Keep(text) => text,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Report {
     pub completed: usize,
     pub bytes: u64,
     pub skipped: usize,
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
     pub cancelled: bool,
     failures: Vec<Item>,
     review: Option<(Item, Option<PathBuf>)>,
@@ -161,23 +183,23 @@ impl Report {
     }
     pub fn label(&self) -> &'static str {
         if self.needs_review() {
-            "待核对"
+            tr!("待核对", "Needs review")
         } else if self.reviewed {
-            "核对后待决定"
+            tr!("核对后待决定", "Reviewed · awaiting decision")
         } else if self.cancelled {
-            "已取消"
+            tr!("已取消", "Cancelled")
         } else if self.rescan || !self.failures.is_empty() {
             if self.completed > 0 {
-                "部分完成"
+                tr!("部分完成", "Partially complete")
             } else {
-                "失败"
+                tr!("失败", "Failed")
             }
         } else if self.skipped > 0 {
-            "有跳过"
+            tr!("有跳过", "Some skipped")
         } else if !self.notes.is_empty() {
-            "完成 · 有提示"
+            tr!("完成 · 有提示", "Completed with notes")
         } else {
-            "成功"
+            tr!("成功", "Complete")
         }
     }
 }
@@ -237,7 +259,7 @@ impl Job {
                 Ok(ticket) => self.ticket = Some(ticket),
                 Err(e) => {
                     self.result = Some(Report {
-                        notes: vec![e.to_string()],
+                        notes: vec![Note::Attempt(e.to_string())],
                         failures: vec![Item::from(&self.plan)],
                         ..Default::default()
                     })
@@ -332,7 +354,13 @@ impl Job {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => Report {
-                notes: vec!["工作线程异常结束，请人工检查目标".into()],
+                notes: vec![Note::Attempt(
+                    tr!(
+                        "工作线程异常结束，请人工检查目标",
+                        "Worker stopped unexpectedly. Check the destination manually."
+                    )
+                    .into(),
+                )],
                 review: Some((Item::from(&self.plan), None)),
                 ..Default::default()
             },
@@ -368,7 +396,10 @@ impl Queue {
         if !matches!(panels[0].endpoint, Endpoint::Desktop)
             || !matches!(panels[1].endpoint, Endpoint::Remote(_))
         {
-            return Err("需要有效的 SFTP 连接");
+            return Err(tr!(
+                "需要有效的 SFTP 连接",
+                "An active SFTP connection is required"
+            ));
         }
         crate::platform::require_transfer()?;
         let local = panels[0].listing.as_ref().unwrap();
@@ -376,7 +407,7 @@ impl Queue {
             (1, Some(i)) => local.entries[i].id.clone(),
             _ => local.local_id.clone(),
         }
-        .ok_or("请刷新本机目录")?;
+        .ok_or(tr!("请刷新本机目录", "Refresh the local directory"))?;
         self.batch += 1;
         self.collapsed = false;
         let rules = Rules::default();

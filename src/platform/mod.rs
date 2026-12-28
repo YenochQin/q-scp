@@ -54,7 +54,12 @@ impl Identity {
 }
 
 pub fn temporary_name() -> Result<OsString> {
-    let nonce = getrandom::u64().map_err(|_| std::io::Error::other("无法生成临时文件名"))?;
+    let nonce = getrandom::u64().map_err(|_| {
+        std::io::Error::other(tr!(
+            "无法生成临时文件名",
+            "Cannot generate a temporary filename"
+        ))
+    })?;
     Ok(format!(".q-scp-{nonce:016x}.part").into())
 }
 
@@ -80,7 +85,10 @@ pub use private::PrivateLock;
 
 pub fn require_transfer() -> std::result::Result<(), &'static str> {
     if cfg!(windows) {
-        Err("Windows 安全写入尚未启用，当前仅支持浏览")
+        Err(tr!(
+            "Windows 安全写入尚未启用，当前仅支持浏览",
+            "Safe writes on Windows are unavailable. Browsing only."
+        ))
     } else {
         Ok(())
     }

@@ -34,7 +34,12 @@ pub fn local_home() -> std::io::Result<PathBuf> {
     }
     #[cfg(windows)]
     {
-        env::home_dir().ok_or_else(|| std::io::Error::other("找不到本机用户目录"))
+        env::home_dir().ok_or_else(|| {
+            std::io::Error::other(tr!(
+                "找不到本机用户目录",
+                "Cannot find the local home directory"
+            ))
+        })
     }
 }
 

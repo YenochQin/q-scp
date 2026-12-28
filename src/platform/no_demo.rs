@@ -8,7 +8,10 @@ use std::{
 fn unavailable<T>() -> Result<T> {
     Err(Error::new(
         ErrorKind::Unsupported,
-        "当前平台尚不支持隔离目录演示",
+        tr!(
+            "当前平台尚不支持隔离目录演示",
+            "Isolated demo directories are unavailable on this platform"
+        ),
     ))
 }
 

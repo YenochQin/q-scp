@@ -17,7 +17,10 @@ pub(super) struct Persistence {
 impl Persistence {
     pub fn warning(&self) -> Option<&str> {
         if self.store.as_ref().is_some_and(Store::failed) {
-            Some("状态文件损坏或写入失败，请检查用户状态目录")
+            Some(tr!(
+                "状态文件损坏或写入失败，请检查用户状态目录",
+                "Cannot read or save state. Check the state directory."
+            ))
         } else {
             self.warning.as_deref()
         }
@@ -45,7 +48,12 @@ impl Browser {
                 self.queue.writer = Some(store.writer.clone());
                 self.state.store = Some(store);
             }
-            Err(e) => self.state.warning = Some(format!("本次不保存导航或恢复记录 · {e}")),
+            Err(e) => {
+                self.state.warning = Some(trf!(
+                    "本次不保存导航或恢复记录 · {e}",
+                    "Navigation and recovery records will not be saved · {e}"
+                ))
+            }
         }
         self
     }
@@ -80,18 +88,22 @@ pub(super) fn favorites(ui: &mut Ui<'_>, p: &mut Panel, width: f32) -> Option<Pa
         IconName::Bookmark
     };
     let trigger = ui
-        .button(if width >= 370. { "收藏" } else { "" })
+        .button(if width >= 370. {
+            tr!("收藏", "Favorites")
+        } else {
+            ""
+        })
         .icon(icon)
-        .tooltip("收藏与历史")
+        .tooltip(tr!("收藏与历史", "Favorites and history"))
         .small()
         .outline()
         .response();
     ui.popover(&trigger).w(296).children(|ui| {
         if ui
             .button(if favorite.is_some() {
-                "取消当前收藏"
+                tr!("取消当前收藏", "Remove from favorites")
             } else {
-                "收藏当前目录"
+                tr!("收藏当前目录", "Add to favorites")
             })
             .w_fill()
             .disabled(!p.ready())
@@ -124,7 +136,13 @@ pub(super) fn favorites(ui: &mut Ui<'_>, p: &mut Panel, width: f32) -> Option<Pa
                             visit = Some(path.clone());
                             ui.close_popover();
                         }
-                        if ui.button("×").small().ghost().tooltip("移除收藏").clicked() {
+                        if ui
+                            .button("×")
+                            .small()
+                            .ghost()
+                            .tooltip(tr!("移除收藏", "Remove favorite"))
+                            .clicked()
+                        {
                             remove = Some(i);
                         }
                     });
@@ -136,7 +154,10 @@ pub(super) fn favorites(ui: &mut Ui<'_>, p: &mut Panel, width: f32) -> Option<Pa
             });
         }
         if ui
-            .button("清除本栏前进和后退历史")
+            .button(tr!(
+                "清除本栏前进和后退历史",
+                "Clear back and forward history"
+            ))
             .small()
             .w_fill()
             .ghost()
@@ -160,7 +181,11 @@ pub(super) fn recovery(
     right: &Panel,
 ) {
     let trigger = ui
-        .button(format_args!("中断任务 · {}", state.records.len()))
+        .button(trf!(
+            "中断任务 · {}",
+            "Interrupted · {}",
+            state.records.len()
+        ))
         .small()
         .primary()
         .response();
@@ -174,8 +199,8 @@ pub(super) fn recovery(
         .sum::<f32>()
         .min(max_height);
     ui.popover(&trigger).w(530).children(|ui| {
-        ui.heading("中断的传输");
-        ui.text("请连接原服务器。旧版暂存任务先核对，重传会保留原临时项。")
+        ui.heading(tr!("中断的传输", "Interrupted transfers"));
+        ui.text(tr!("请连接原服务器。旧版暂存任务先核对，重传会保留原临时项。", "Reconnect to the original server. Review legacy staging records first. Retrying keeps old temporary files."))
             .text_sm();
         ui.scroll().w_fill().h(height).gap(8).children(|ui| {
             for (i, (_, record)) in state.records.iter().enumerate() {
@@ -195,21 +220,19 @@ pub(super) fn recovery(
                     .rounded_md()
                     .bordered()
                     .children(|ui| {
-                        let dir = if plan.upload { "上传" } else { "下载" };
-                        ui.text(format_args!(
-                            "{dir} · {} · {} · 已提交 {} 项",
+                        let dir = if plan.upload { tr!("上传", "Upload") } else { tr!("下载", "Download") };
+                        ui.text(trf!("{dir} · {} · {} · 已提交 {} 项", "{dir} · {} · {} · {} committed",
                             plan.host.target.host, plan.host.address, record.completed
                         ));
                         let mut line = |label: &str, p: &std::path::Path| {
                             let text = format!("{label}  {}", display(p.as_os_str()));
                             ui.text(&text).truncate().text_sm().w_fill().tooltip(&text);
                         };
-                        line("源", &plan.src);
-                        line("目标", &plan.dst);
+                        line(tr!("源", "Source"), &plan.src);
+                        line(tr!("目标", "Destination"), &plan.dst);
                         if let Some(c) = &record.current {
-                            line("最后记录的临时项", &c.temporary);
-                            ui.text(format_args!(
-                                "最后记录的文件已确认 {} B，不续写",
+                            line(tr!("最后记录的临时项", "Last temporary item"), &c.temporary);
+                            ui.text(trf!("最后记录的文件已确认 {} B，不续写", "{} B confirmed in the last file. Retry starts from scratch.",
                                 c.confirmed
                             ))
                             .muted()
@@ -219,9 +242,9 @@ pub(super) fn recovery(
                             if ui
                                 .button(
                                     if record.current.as_ref().is_some_and(|c| c.review_required) {
-                                        "先核对"
+                                        tr!("先核对", "Review first")
                                     } else {
-                                        "从头重传"
+                                        tr!("从头重传", "Restart transfer")
                                     },
                                 )
                                 .primary()
@@ -235,7 +258,7 @@ pub(super) fn recovery(
                                 ui.close_popover();
                                 ui.request_repaint();
                             }
-                            if ui.button("仅移除记录").outline().small().clicked() {
+                            if ui.button(tr!("仅移除记录", "Remove record only")).outline().small().clicked() {
                                 remove = Some(i);
                             }
                         });

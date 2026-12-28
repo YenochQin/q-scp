@@ -39,9 +39,10 @@ impl Request {
         match &self.endpoint {
             Endpoint::Demo(root) => root.list(&self.path, self.hidden, preview),
             Endpoint::Desktop => local::desktop(&self.path, self.hidden, preview),
-            Endpoint::Remote(_) | Endpoint::Disconnected => {
-                Err(io::Error::other("远端路径不能用于本机目录请求"))
-            }
+            Endpoint::Remote(_) | Endpoint::Disconnected => Err(io::Error::other(tr!(
+                "远端路径不能用于本机目录请求",
+                "Cannot use a remote path for a local directory request"
+            ))),
         }
     }
 }
@@ -207,7 +208,10 @@ impl Panel {
                         io::ErrorKind::NotFound
                         | io::ErrorKind::PermissionDenied
                         | io::ErrorKind::NotADirectory,
-                    ) => " · 请检查挂载和访问权限，重新选择目录或返回起始目录",
+                    ) => tr!(
+                        " · 请检查挂载和访问权限，重新选择目录或返回起始目录",
+                        " · Check the mount and permissions, then choose another directory or go home"
+                    ),
                     _ => "",
                 };
                 self.error = Some(format!("{} · {e}{hint}", display(req.path.as_os_str())));
@@ -216,7 +220,13 @@ impl Panel {
         };
         let old = self.path().to_owned();
         if listing.path != req.path {
-            self.error = Some("目录响应路径不匹配".into());
+            self.error = Some(
+                tr!(
+                    "目录响应路径不匹配",
+                    "Unexpected directory in server response"
+                )
+                .into(),
+            );
             return;
         }
         // Validate against the final sorted listing before changing history or selection.
@@ -225,7 +235,11 @@ impl Panel {
                 .find_name(name, Kind::File)
                 .filter(|&i| listing.entries[i].kind == Kind::File)
             else {
-                self.error = Some(format!("文件已变化或不存在 · {}", display(name)));
+                self.error = Some(trf!(
+                    "文件已变化或不存在 · {}",
+                    "File changed or missing · {}",
+                    display(name)
+                ));
                 return;
             };
             Some(index)
@@ -305,13 +319,19 @@ impl Panel {
 
     pub fn check_paths(&self, other: &Self) -> Result<(), &'static str> {
         if self.loading || other.loading {
-            return Err("正在读取目录");
+            return Err(tr!("正在读取目录", "Loading directory"));
         }
         if self.dirty() || other.dirty() {
-            return Err("请按 Enter 跳转或 Esc 恢复路径");
+            return Err(tr!(
+                "请按 Enter 跳转或 Esc 恢复路径",
+                "Press Enter to go or Esc to restore the path"
+            ));
         }
         if !self.ready() || !other.ready() {
-            return Err("请刷新目录或按 Esc 返回已加载路径");
+            return Err(tr!(
+                "请刷新目录或按 Esc 返回已加载路径",
+                "Refresh or press Esc to restore the loaded path"
+            ));
         }
         Ok(())
     }
@@ -319,7 +339,10 @@ impl Panel {
     pub fn check(&self, other: &Self) -> Result<(), &'static str> {
         self.check_paths(other)?;
         if self.selected.is_empty() {
-            return Err("请先选择源文件或目录");
+            return Err(tr!(
+                "请先选择源文件或目录",
+                "Select a source file or directory"
+            ));
         }
         Ok(())
     }
@@ -330,12 +353,13 @@ impl Panel {
         let entry = &self.listing.as_ref().unwrap().entries[i];
         let path = other.space().join(other.path(), &entry.name);
         let example = if self.selected.len() > 1 {
-            "首项 "
+            tr!("首项 ", "First: ")
         } else {
             ""
         };
-        Ok(format!(
+        Ok(trf!(
             "{} 项 · {example}{}{}",
+            "{} selected · {example}{}{}",
             self.selected.len(),
             display(path.as_os_str()),
             if entry.kind == Kind::Directory {
@@ -354,13 +378,19 @@ impl Panel {
     pub fn batch_into(&self, other: &Self, selection: &Selection) -> Result<Batch, &'static str> {
         selection.validate(self, other)?;
         let listing = other.listing.as_ref().unwrap();
-        let mut dst = listing.location.clone().ok_or("当前仅支持浏览")?;
+        let mut dst = listing
+            .location
+            .clone()
+            .ok_or(tr!("当前仅支持浏览", "Browsing only"))?;
         if let Some(i) = selection.child {
             dst = dst.child(&listing.entries[i])?;
         }
         let source = self.listing.as_ref().unwrap();
         Ok(Batch {
-            source: source.location.clone().ok_or("当前仅支持浏览")?,
+            source: source
+                .location
+                .clone()
+                .ok_or(tr!("当前仅支持浏览", "Browsing only"))?,
             destination: dst,
             entries: selection
                 .rows
@@ -393,7 +423,7 @@ impl Selection {
                 .iter()
                 .any(|&i| i >= src.listing.as_ref().unwrap().entries.len())
         {
-            return Err("请选择有效的源项目");
+            return Err(tr!("请选择有效的源项目", "Select a valid source"));
         }
         if let Some(i) = self.child
             && !dst
@@ -404,7 +434,7 @@ impl Selection {
                 .get(i)
                 .is_some_and(|e| e.kind == Kind::Directory)
         {
-            return Err("只能投放到真实目录");
+            return Err(tr!("只能投放到真实目录", "Drop onto a directory"));
         }
         Ok(())
     }

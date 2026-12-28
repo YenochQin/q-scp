@@ -49,7 +49,12 @@ fn walk(parent: &File, relative: &Path, flags: OFlags) -> io::Result<File> {
         let name = match part {
             Component::Normal(name) => name,
             Component::CurDir => continue,
-            _ => return Err(Error::other("禁止越出测试根目录")),
+            _ => {
+                return Err(Error::other(tr!(
+                    "禁止越出测试根目录",
+                    "Cannot leave the demo root"
+                )));
+            }
         };
         let mode = if parts.peek().is_some() {
             super::READ_DIR
@@ -58,7 +63,10 @@ fn walk(parent: &File, relative: &Path, flags: OFlags) -> io::Result<File> {
         };
         dir = sys::openat(&dir, name, mode | OFlags::NOFOLLOW, Mode::empty())?.into();
         if dir.metadata()?.dev() != device {
-            return Err(Error::other("测试目录内禁止跨越挂载点"));
+            return Err(Error::other(tr!(
+                "测试目录内禁止跨越挂载点",
+                "Cannot cross mounts in demo mode"
+            )));
         }
     }
     Ok(dir)
@@ -97,7 +105,10 @@ impl Root {
         let a = Self::new(left)?;
         let b = Self::new(right)?;
         if a.contains(&b)? || b.contains(&a)? {
-            return Err(Error::other("测试目录不能相同或嵌套"));
+            return Err(Error::other(tr!(
+                "测试目录不能相同或嵌套",
+                "Demo roots must be separate and cannot be nested"
+            )));
         }
         Ok([a, b])
     }
@@ -106,7 +117,10 @@ impl Root {
         let relative = path.strip_prefix("/").map_err(Error::other)?;
         let current = super::open_strict(&self.0.path)?;
         if Identity::from(&current.metadata()?) != Identity::from(&self.0.file.metadata()?) {
-            return Err(Error::other("测试根目录已更换，请重新打开"));
+            return Err(Error::other(tr!(
+                "测试根目录已更换，请重新打开",
+                "Demo root replaced. Reopen it."
+            )));
         }
         if relative.as_os_str().is_empty() {
             return Ok(Directory(current));
@@ -126,7 +140,10 @@ struct Staged {
 impl Staged {
     fn verify(&self, parent: &Directory) -> io::Result<()> {
         if parent.stat(&self.name)?.id.as_ref() != Some(&self.id) {
-            return Err(Error::other("暂存项已变动，停止操作"));
+            return Err(Error::other(tr!(
+                "暂存项已变动，停止操作",
+                "Staged item changed. Operation stopped."
+            )));
         }
         Ok(())
     }
@@ -136,7 +153,10 @@ impl Staged {
         if let Some(children) = &self.children {
             let dir = Directory(open(&parent.0, self.name.as_ref(), true)?);
             if dir.identity()? != self.id {
-                return Err(Error::other("暂存目录已更换"));
+                return Err(Error::other(tr!(
+                    "暂存目录已更换",
+                    "Staging directory replaced"
+                )));
             }
             for child in children {
                 child.cleanup(&dir)?;
@@ -154,7 +174,15 @@ pub(crate) fn copy(source: &Location, destination: &Location, entry: &Entry) -> 
     let from = source.reopen()?;
     let to = destination.reopen()?;
     match to.stat(&entry.name) {
-        Ok(_) => return Err(Error::new(ErrorKind::AlreadyExists, "目标已存在，未覆盖")),
+        Ok(_) => {
+            return Err(Error::new(
+                ErrorKind::AlreadyExists,
+                tr!(
+                    "目标已存在，未覆盖",
+                    "Destination already exists. No changes made."
+                ),
+            ));
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
@@ -171,8 +199,9 @@ pub(crate) fn copy(source: &Location, destination: &Location, entry: &Entry) -> 
         if let Some(item) = staged.first()
             && let Err(cleanup) = item.cleanup(&to)
         {
-            return Err(Error::other(format!(
+            return Err(Error::other(trf!(
                 "{err} · 请检查暂存项 {} · {cleanup}",
+                "{err} · Check staged item {} · {cleanup}",
                 display(&name)
             )));
         }
@@ -190,17 +219,26 @@ fn copy_item(
     created: &mut Vec<Staged>,
 ) -> io::Result<()> {
     if depth > 128 {
-        return Err(Error::other("超过原型的 128 层目录限制"));
+        return Err(Error::other(tr!(
+            "超过原型的 128 层目录限制",
+            "Demo directory depth exceeds 128 levels"
+        )));
     }
     if !matches!(entry.kind, Kind::File | Kind::Directory) {
-        return Err(Error::other("原型不复制链接或特殊文件"));
+        return Err(Error::other(tr!(
+            "原型不复制链接或特殊文件",
+            "Demo mode cannot copy links or special files"
+        )));
     }
     super::destination_name(&entry.name)?;
     let is_dir = entry.kind == Kind::Directory;
     let mut source = open(&parent.0, Path::new(&entry.name), is_dir)?;
     let unchanged = |file: &File| -> io::Result<()> {
         if Entry::new(entry.name.clone(), &file.metadata()?) != *entry {
-            return Err(Error::other("源已变动，请刷新"));
+            return Err(Error::other(tr!(
+                "源已变动，请刷新",
+                "Source changed. Refresh to continue."
+            )));
         }
         Ok(())
     };
@@ -229,13 +267,13 @@ fn copy_item(
             children: None,
         });
         if Some(io::copy(&mut source, &mut out)?) != entry.size {
-            return Err(Error::other("源长度已变动"));
+            return Err(Error::other(tr!("源长度已变动", "Source length changed")));
         }
         out.sync_all()?;
     }
     unchanged(&source)?;
     if parent.stat(&entry.name)? != *entry {
-        return Err(Error::other("源路径已更换"));
+        return Err(Error::other(tr!("源路径已更换", "Source path replaced")));
     }
     Ok(())
 }

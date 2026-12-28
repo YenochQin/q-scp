@@ -1390,3 +1390,66 @@ fn explicit_upload_menu_entry_copies_only_the_selected_file() {
     );
     assert!(!remote.join("Project_A").exists());
 }
+
+#[test]
+fn switch_language_and_restore_on_launch() {
+    use crate::language::Language;
+    // Language is shared by all workers. Isolate the switch from parallel tests.
+    if std::env::var_os("Q_SCP_LANGUAGE_TEST").is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ui::tests::switch_language_and_restore_on_launch",
+            ])
+            .env("Q_SCP_LANGUAGE_TEST", "1")
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    }
+    let mut f = hosts_fixture();
+    let config = f.dir.path().join("config");
+    let local = f.app.panels[0].path().to_owned();
+    assert_eq!(Language::current(), Language::Chinese);
+    f.click(1056., 66.);
+    f.click(1046., 100.);
+    assert_eq!(Language::current(), Language::Chinese);
+    f.click(740., 566.);
+    assert!(f.app.server.as_ref().unwrap().hosts.list_visible());
+    assert_eq!(Language::current(), Language::Chinese);
+    f.click(1056., 66.);
+    f.click(1046., 100.);
+    f.click(634., 566.);
+    f.wait_for(|b| b.server.as_ref().unwrap().hosts.list_visible());
+    assert_eq!(Language::current(), Language::English);
+    assert_eq!(f.ctx.locale().ok, cpui::Locale::en().ok);
+    assert_eq!(
+        crate::profiles::load(&config).unwrap().language,
+        Language::English
+    );
+    assert_eq!(f.app.panels[0].path(), local);
+    assert_eq!(
+        crate::remote::Failure::Disconnected.message(),
+        "SSH disconnected. Reconnect to reload the directory."
+    );
+    assert_eq!(crate::transfer::Report::default().label(), "Complete");
+    Language::Chinese.activate();
+    f.app =
+        Browser::desktop(local, f._runtime.handle().clone()).with_profiles(Some(config.clone()));
+    f.settle();
+    assert_eq!(Language::current(), Language::English);
+    f.screen = Offscreen::with_fonts(760., 460., 1., &f.app.fonts()).unwrap();
+    f.settle();
+    assert_eq!(f.ctx.locale().ok, cpui::Locale::en().ok);
+    f.screen = Offscreen::with_fonts(1100., 680., 1., &f.app.fonts()).unwrap();
+    f.settle();
+    f.click(1056., 66.);
+    f.click(973., 100.);
+    f.click(634., 566.);
+    f.wait_for(|b| b.server.as_ref().unwrap().hosts.list_visible());
+    assert_eq!(Language::current(), Language::Chinese);
+    assert_eq!(
+        crate::profiles::load(&config).unwrap().language,
+        Language::Chinese
+    );
+}

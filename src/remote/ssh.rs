@@ -47,20 +47,59 @@ pub enum Failure {
 impl Failure {
     pub fn message(self) -> &'static str {
         match self {
-            Self::InvalidTarget => "请输入 SSH 别名或 用户@主机，端口留空或填 1–65535",
-            Self::Config => "无法解析 SSH 配置，请检查别名及 OpenSSH 配置",
-            Self::Missing => crate::dependencies::SSH_HINT,
-            Self::UnknownKey => "主机尚未受信任。请独立核对指纹，登记到 known_hosts 后重试",
-            Self::ChangedKey => "主机密钥已变化，已阻止连接。请联系管理员核对指纹",
-            Self::Agent => "SSH Agent 不可用或签名失败，请检查 Agent 和已加载的公钥",
-            Self::Authentication => {
-                "非交互认证失败，请检查用户、公钥和 Agent。暂不支持密码或验证码"
+            Self::InvalidTarget => tr!(
+                "请输入 SSH 别名或 用户@主机，端口留空或填 1–65535",
+                "Enter an SSH alias or user@host. Leave the port blank or enter 1–65535."
+            ),
+            Self::Config => tr!(
+                "无法解析 SSH 配置，请检查别名及 OpenSSH 配置",
+                "Cannot resolve SSH settings. Check the alias and OpenSSH configuration."
+            ),
+            Self::Missing => {
+                if crate::language::Language::current() == crate::language::Language::English {
+                    "Install OpenSSH and check PATH. Local browsing is still available."
+                } else {
+                    crate::dependencies::SSH_HINT
+                }
             }
-            Self::Jump => "跳板机或代理通道失败，请检查 SSH 跳板配置与认证",
-            Self::Timeout => "SSH 或目录请求超时，请检查网络并重连",
-            Self::Subsystem => "SFTP 子系统不可用，请确认服务已启用且允许访问起始目录",
-            Self::Network => "无法连接，请检查网络、主机名和端口",
-            Self::Disconnected => "SSH 连接中断，请重连后重新读取目录",
+            Self::UnknownKey => tr!(
+                "主机尚未受信任。请独立核对指纹，登记到 known_hosts 后重试",
+                "Unknown host. Verify the fingerprint independently and add it to known_hosts before retrying."
+            ),
+            Self::ChangedKey => tr!(
+                "主机密钥已变化，已阻止连接。请联系管理员核对指纹",
+                "Host key changed. Connection blocked. Verify the fingerprint with your administrator."
+            ),
+            Self::Agent => tr!(
+                "SSH Agent 不可用或签名失败，请检查 Agent 和已加载的公钥",
+                "SSH agent unavailable or signing failed. Check the agent and loaded keys."
+            ),
+            Self::Authentication => {
+                tr!(
+                    "非交互认证失败，请检查用户、公钥和 Agent。暂不支持密码或验证码",
+                    "Authentication failed. Check the user, key and agent. Passwords and codes are unsupported."
+                )
+            }
+            Self::Jump => tr!(
+                "跳板机或代理通道失败，请检查 SSH 跳板配置与认证",
+                "Jump host or proxy failed. Check SSH settings and authentication."
+            ),
+            Self::Timeout => tr!(
+                "SSH 或目录请求超时，请检查网络并重连",
+                "SSH or directory request timed out. Check your network and reconnect."
+            ),
+            Self::Subsystem => tr!(
+                "SFTP 子系统不可用，请确认服务已启用且允许访问起始目录",
+                "SFTP unavailable. Check that it is enabled and the starting directory is accessible."
+            ),
+            Self::Network => tr!(
+                "无法连接，请检查网络、主机名和端口",
+                "Connection failed. Check the network, hostname and port."
+            ),
+            Self::Disconnected => tr!(
+                "SSH 连接中断，请重连后重新读取目录",
+                "SSH disconnected. Reconnect to reload the directory."
+            ),
         }
     }
 }

@@ -71,7 +71,7 @@ impl Site {
             assert!(
                 start.elapsed() < Duration::from_secs(10),
                 "{}",
-                job.progress().stage
+                job.progress().stage.map_or("", |label| label())
             );
             std::thread::sleep(Duration::from_millis(3));
         }
@@ -317,7 +317,12 @@ fn lost_write_close_and_commit_replies_are_never_success() {
         site.run(&mut job, |_| {});
         let checked = job.result.as_ref().unwrap();
         assert!(checked.retryable());
-        assert!(checked.notes.iter().any(|s| s.contains("已重新读取")));
+        assert!(
+            checked
+                .notes
+                .iter()
+                .any(|s| s.text().contains("已重新读取"))
+        );
         assert!(tmp.exists());
         assert_eq!(fs::read(site.path("data/test")).unwrap(), expected);
     }

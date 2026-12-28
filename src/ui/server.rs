@@ -295,15 +295,23 @@ impl Server {
             .map(|id| id.address.as_str())
             .unwrap_or(&c.target.host);
         match c.phase {
-            Phase::Idle => format!(
+            Phase::Idle => trf!(
                 "服务器主页  ·  已保存 {} 台  ·  打开的连接 {}",
+                "Server home  ·  {} saved  ·  {} open",
                 self.hosts.prefs.servers.len(),
                 self.parked.len()
             ),
-            Phase::Connecting => format!("正在连接 {host}…"),
-            Phase::Online if p.listing.is_none() => format!("SFTP  ·  {host}  ·  尚未加载目录"),
+            Phase::Connecting => trf!("正在连接 {host}…", "Connecting to {host}…"),
+            Phase::Online if p.listing.is_none() => trf!(
+                "SFTP  ·  {host}  ·  尚未加载目录",
+                "SFTP  ·  {host}  ·  No directory loaded"
+            ),
             Phase::Online => format!("SFTP  ·  {host}  ·  {}", display(p.path().as_os_str())),
-            Phase::Offline(_) => "已断开 · 重新连接后会重新读取目录".into(),
+            Phase::Offline(_) => tr!(
+                "已断开 · 重新连接后会重新读取目录",
+                "Disconnected · Reconnect to reload the directory"
+            )
+            .into(),
         }
     }
 
@@ -315,10 +323,13 @@ impl Server {
         }
         connections.sort_by_key(|c| c.id);
         let home = ui
-            .button("主页")
+            .button(tr!("主页", "Home"))
             .icon(IconName::Home)
             .small()
-            .tooltip("服务器主页 · 保持已打开的连接");
+            .tooltip(tr!(
+                "服务器主页 · 保持已打开的连接",
+                "Server home · Keep connections open"
+            ));
         let home = if self.current.session.is_none() {
             home.primary()
         } else {
@@ -385,22 +396,26 @@ impl Server {
                     };
                     if width > 380. {
                         ui.text(if c.drain {
-                            "传完断开"
+                            tr!("传完断开", "Disconnecting after transfers")
                         } else if online {
-                            "已连接"
+                            tr!("已连接", "Connected")
                         } else {
-                            "连接中"
+                            tr!("连接中", "Connecting")
                         })
                         .text_color(ink)
                         .text_sm();
                     }
                     stop = ui
-                        .button(if online { "断开" } else { "取消" })
+                        .button(if online {
+                            tr!("断开", "Disconnect")
+                        } else {
+                            tr!("取消", "Cancel")
+                        })
                         .small()
                         .outline()
                         .clicked();
                 } else if ui
-                    .button("设置")
+                    .button(tr!("设置 / Settings", "Settings"))
                     .small()
                     .icon(IconName::Settings)
                     .outline()
@@ -415,7 +430,8 @@ impl Server {
                     action = ui.key(("server-panel", c.id), |ui| pane(ui, p, 1, input, width));
                 }
                 Phase::Connecting => {
-                    ui.text(format_args!("正在连接 {}…", c.target.host)).muted();
+                    ui.text(trf!("正在连接 {}…", "Connecting to {}…", c.target.host))
+                        .muted();
                 }
                 Phase::Idle | Phase::Offline(_) => {
                     if self.hosts.list_visible() {
@@ -424,15 +440,19 @@ impl Server {
                             let host = ui
                                 .text_input(&mut c.target.host)
                                 .w_fill()
-                                .placeholder("SSH 别名或 用户@主机")
+                                .placeholder(tr!("SSH 别名或 用户@主机", "SSH alias or user@host"))
                                 .response();
                             let port = ui
                                 .text_input(&mut c.target.port)
                                 .w(62)
-                                .placeholder("端口")
+                                .placeholder(tr!("端口", "Port"))
                                 .response();
                             let button = ui
-                                .button(if offline { "重连" } else { "连接" })
+                                .button(if offline {
+                                    tr!("重连", "Reconnect")
+                                } else {
+                                    tr!("连接", "Connect")
+                                })
                                 .primary()
                                 .clicked();
                             start = (host.submitted() || port.submitted() || button)
@@ -461,7 +481,7 @@ impl Server {
                     }
                     if p.listing.is_some() && self.hosts.list_visible() {
                         let path = display(p.path().as_os_str());
-                        ui.text(format_args!("上次列表 · {path}"))
+                        ui.text(trf!("上次列表 · {path}", "Last listing · {path}"))
                             .w_fill()
                             .truncate()
                             .tooltip(&path)

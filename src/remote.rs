@@ -148,9 +148,10 @@ impl Transport {
             .await
             .map_err(|e| io::Error::other(e.message()))?;
         if config.identity != *expected {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr!(
                 "SSH 配置对应的主机、用户或端口已变更，请重新连接",
-            ));
+                "SSH host, user or port changed. Reconnect to continue."
+            )));
         }
         let mut transport = Self::spawn(config).map_err(|e| io::Error::other(e.message()))?;
         match transport.handshake().await {
@@ -158,7 +159,10 @@ impl Transport {
             Ok((sftp, _)) => {
                 drop(sftp);
                 transport.finish().await;
-                Err(io::Error::other("SFTP 起始目录已变化，请重新连接"))
+                Err(io::Error::other(tr!(
+                    "SFTP 起始目录已变化，请重新连接",
+                    "SFTP login directory changed. Reconnect to continue."
+                )))
             }
             Err(e) => Err(io::Error::other(
                 transport.finish().await.unwrap_or(e).message(),
@@ -203,9 +207,15 @@ pub(crate) fn child_name(path: &Path) -> io::Result<bool> {
     let bytes = path.as_os_str().as_encoded_bytes();
     match bytes {
         b"." | b".." => Ok(false),
-        b"" => Err(io::Error::other("服务端返回空文件名")),
+        b"" => Err(io::Error::other(tr!(
+            "服务端返回空文件名",
+            "Server returned an empty filename"
+        ))),
         _ if !crate::paths::representable(path) || bytes.contains(&b'/') || bytes.contains(&0) => {
-            Err(io::Error::other("服务端返回非法子路径"))
+            Err(io::Error::other(tr!(
+                "服务端返回非法子路径",
+                "Server returned an invalid child path"
+            )))
         }
         _ => Ok(true),
     }
@@ -216,9 +226,15 @@ fn directory_error(err: Error) -> Result<io::Error, Failure> {
         return Err(Failure::Disconnected);
     };
     Ok(io::Error::other(match kind {
-        SftpErrorKind::NoSuchFile => "远端目录不存在",
-        SftpErrorKind::PermDenied => "无权读取远端目录",
-        _ => "无法读取远端目录，请检查路径或权限",
+        SftpErrorKind::NoSuchFile => tr!("远端目录不存在", "Remote directory not found"),
+        SftpErrorKind::PermDenied => tr!(
+            "无权读取远端目录",
+            "Permission denied reading the remote directory"
+        ),
+        _ => tr!(
+            "无法读取远端目录，请检查路径或权限",
+            "Cannot read remote directory. Check the path and permissions."
+        ),
     }))
 }
 

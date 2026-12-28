@@ -1,3 +1,5 @@
+#[macro_use]
+mod language;
 mod completion;
 mod dependencies;
 mod directory;
@@ -76,29 +78,54 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .max_blocking_threads(8)
         .build()?;
     let handle = runtime.handle().clone();
+    // Demo windows share the UI preference without opening the navigation
+    // store, migrating profiles or starting an SSH connection.
+    if !args.is_empty()
+        && let Some(dir) = profiles::config_dir()
+        && let Ok(prefs) = profiles::load(&dir)
+    {
+        prefs.language.activate();
+    }
     let scratch;
     let app = match args.as_slice() {
         [] => ui::Browser::desktop(platform::local_home()?, handle)
-            .with_state(state::Store::open())
-            .with_profiles(profiles::config_dir()),
+            .with_profiles(profiles::config_dir())
+            .with_state(state::Store::open()),
         [flag] if flag == "--demo" => {
             scratch = platform::demo::scratch()?;
-            ui::Browser::new(demo(scratch.path())?, "临时演示 · 退出清空", handle)
+            ui::Browser::new(
+                demo(scratch.path())?,
+                tr!("临时演示 · 退出清空", "Temporary demo · cleared on exit"),
+                handle,
+            )
         }
         [flag, left, right] if flag == "--demo" => ui::Browser::new(
             Root::pair(Path::new(left), Path::new(right))?,
-            "本机测试 · 更改将保留",
+            tr!("本机测试 · 更改将保留", "Local test · changes persist"),
             handle,
         ),
         _ => unreachable!(),
     };
     let options = window_options(app.fonts())?;
-    cpui::run(options, app).map_err(|e| format!("无法打开窗口，请检查桌面会话和系统字体。{e}"))?;
+    cpui::run(options, app).map_err(|e| {
+        trf!(
+            "无法打开窗口，请检查桌面会话和系统字体。{e}",
+            "Cannot open window. Check your desktop session and fonts. {e}"
+        )
+    })?;
     Ok(())
 }
 
+fn window_title() -> &'static str {
+    tr!(
+        "q-scp  ·  双栏文件管理器",
+        "q-scp  ·  Dual-pane file manager"
+    )
+}
+
 fn window_options(fonts: cpui::FontSet) -> Result<cpui::Options, Box<dyn std::error::Error>> {
-    Ok(cpui::Options::new("q-scp  ·  双栏文件管理器")
+    Ok(cpui::Options::new(window_title())
+        .locale(language::Language::current().locale())
         .app_id("q-scp")
         .fonts(fonts)
         .icon(cpui::Bitmap::from_png(include_bytes!(

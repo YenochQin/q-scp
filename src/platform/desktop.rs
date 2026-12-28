@@ -18,10 +18,16 @@ pub fn fonts() -> [&'static str; 2] {
 
 pub fn hint(wide: bool) -> &'static str {
     match (MAC, wide) {
-        (true, true) => "⌘L  路径      ⌘⇧.  点文件      Tab  切换      F5  复制",
-        (true, false) => "⌘L  路径   F5  复制",
-        (false, true) => "Ctrl+L  路径      Tab  切换      F5  复制",
-        (false, false) => "F5  复制",
+        (true, true) => tr!(
+            "⌘L  路径      ⌘⇧.  点文件      Tab  切换      F5  复制",
+            "⌘L  Path      ⌘⇧.  Hidden      Tab  Switch      F5  Copy"
+        ),
+        (true, false) => tr!("⌘L  路径   F5  复制", "⌘L  Path   F5  Copy"),
+        (false, true) => tr!(
+            "Ctrl+L  路径      Tab  切换      F5  复制",
+            "Ctrl+L  Path      Tab  Switch      F5  Copy"
+        ),
+        (false, false) => tr!("F5  复制", "F5  Copy"),
     }
 }
 
@@ -37,16 +43,24 @@ pub enum Command {
     CloseTab,
 }
 
-const ITEMS: [(Command, &str); 8] = [
-    (Command::Path, "编辑路径"),
-    (Command::SelectAll, "全选文件"),
-    (Command::Refresh, "刷新目录"),
-    (Command::Hidden, "显示或隐藏点文件"),
-    (Command::Upload, "上传所选项"),
-    (Command::Download, "下载所选项"),
-    (Command::Home, "服务器主页"),
-    (Command::CloseTab, "关闭当前连接页"),
-];
+fn items() -> [(Command, &'static str); 8] {
+    [
+        (Command::Path, tr!("编辑路径", "Edit path")),
+        (Command::SelectAll, tr!("全选文件", "Select all files")),
+        (Command::Refresh, tr!("刷新目录", "Refresh")),
+        (
+            Command::Hidden,
+            tr!("显示或隐藏点文件", "Toggle hidden files"),
+        ),
+        (Command::Upload, tr!("上传所选项", "Upload selection")),
+        (Command::Download, tr!("下载所选项", "Download selection")),
+        (Command::Home, tr!("服务器主页", "Server home")),
+        (
+            Command::CloseTab,
+            tr!("关闭当前连接页", "Close current tab"),
+        ),
+    ]
+}
 
 impl Command {
     pub fn shortcut(self) -> Option<Shortcut> {
@@ -83,9 +97,9 @@ impl Menu {
             }
         }
         let mut picked = None;
-        let button = ui.button("菜单").small().ghost().response();
+        let button = ui.button(tr!("菜单", "Menu")).small().ghost().response();
         ui.dropdown_menu(&button).children(|ui| {
-            for (cmd, title) in ITEMS {
+            for (cmd, title) in items() {
                 if matches!(cmd, Command::Home | Command::Upload) {
                     ui.menu_separator();
                 }
@@ -122,7 +136,7 @@ mod tests {
         assert_eq!(hidden.key, cpui::KeyCode::Char(if MAC { '.' } else { 'h' }));
         assert_eq!(Command::CloseTab.shortcut(), Some(Shortcut::command('w')));
         assert_eq!(Command::SelectAll.shortcut(), Some(Shortcut::command('a')));
-        for (cmd, _) in ITEMS {
+        for (cmd, _) in items() {
             assert_ne!(cmd.shortcut(), Some(Shortcut::command('q')));
         }
         assert!(Command::Upload.shortcut().is_none() && Command::Download.shortcut().is_none());

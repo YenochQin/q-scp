@@ -24,20 +24,35 @@ fn rpc<T>(operation: impl Future<Output = std::result::Result<T, SftpError>>) ->
         match timeout(Duration::from_secs(30), operation).await {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(SftpError::SftpError(kind, _))) => Err(match kind {
-                SftpErrorKind::NoSuchFile => Error::new(ErrorKind::NotFound, "远端项目不存在"),
-                SftpErrorKind::PermDenied => {
-                    Error::new(ErrorKind::PermissionDenied, "远端权限不足")
-                }
-                SftpErrorKind::OpUnsupported => {
-                    Error::new(ErrorKind::Unsupported, "服务器不支持此操作")
-                }
-                _ => Error::other("服务器拒绝操作，请检查同名项、空间、配额和权限"),
+                SftpErrorKind::NoSuchFile => Error::new(
+                    ErrorKind::NotFound,
+                    tr!("远端项目不存在", "Remote item not found"),
+                ),
+                SftpErrorKind::PermDenied => Error::new(
+                    ErrorKind::PermissionDenied,
+                    tr!("远端权限不足", "Remote permission denied"),
+                ),
+                SftpErrorKind::OpUnsupported => Error::new(
+                    ErrorKind::Unsupported,
+                    tr!("服务器不支持此操作", "Operation unsupported by server"),
+                ),
+                _ => Error::other(tr!(
+                    "服务器拒绝操作，请检查同名项、空间、配额和权限",
+                    "Server refused the operation. Check conflicts, space, quota and permissions."
+                )),
             }),
-            Ok(Err(SftpError::UnsupportedExtension(_))) => {
-                Err(Error::new(ErrorKind::Unsupported, "服务器缺少所需扩展"))
-            }
-            Ok(Err(_)) => Err(Error::new(ErrorKind::ConnectionAborted, "SFTP 连接中断")),
-            Err(_) => Err(Error::new(ErrorKind::TimedOut, "SFTP 请求超时")),
+            Ok(Err(SftpError::UnsupportedExtension(_))) => Err(Error::new(
+                ErrorKind::Unsupported,
+                tr!("服务器缺少所需扩展", "Required server extension missing"),
+            )),
+            Ok(Err(_)) => Err(Error::new(
+                ErrorKind::ConnectionAborted,
+                tr!("SFTP 连接中断", "SFTP disconnected"),
+            )),
+            Err(_) => Err(Error::new(
+                ErrorKind::TimedOut,
+                tr!("SFTP 请求超时", "SFTP request timed out"),
+            )),
         }
     })
 }
@@ -66,7 +81,10 @@ impl<'a> Side<'a> {
                 for part in Space::Sftp.ancestors(path)? {
                     let meta = rpc(fs.symlink_metadata(&part))?;
                     if !meta.file_type().is_some_and(|t| t.is_dir()) {
-                        return Err(Error::other("远端父目录不是实际目录或包含符号链接"));
+                        return Err(Error::other(tr!(
+                            "远端父目录不是实际目录或包含符号链接",
+                            "Remote parent is not a directory or contains a symbolic link"
+                        )));
                     }
                 }
                 Ok(Folder::Remote(s, path.to_owned()))
@@ -78,9 +96,9 @@ impl<'a> Side<'a> {
 impl Folder<'_> {
     pub fn recheck(&self, path: &Path) -> Result<()> {
         match self {
-            Self::Local(dir) if dir.identity()? != platform::pin(path)?.identity()? => {
-                Err(Error::other("本机目录已被替换"))
-            }
+            Self::Local(dir) if dir.identity()? != platform::pin(path)?.identity()? => Err(
+                Error::other(tr!("本机目录已被替换", "Local directory replaced")),
+            ),
             Self::Remote(s, _) => Side::Remote(s).folder(path).map(drop),
             _ => Ok(()),
         }
@@ -176,7 +194,10 @@ impl Folder<'_> {
             // Otherwise SFTP v3 RENAME must fail if the target already exists.
             rpc(s.fs().rename(from, to))?;
         } else {
-            return Err(Error::other("服务器缺少安全提交所需的重命名或硬链接扩展"));
+            return Err(Error::other(tr!(
+                "服务器缺少安全提交所需的重命名或硬链接扩展",
+                "Server lacks the rename or hard-link extension required for safe commit"
+            )));
         }
         Ok(false)
     }
@@ -276,8 +297,12 @@ impl Stream {
                     attrs.permissions(mode.into());
                 }
                 if let Some(t) = time {
-                    let stamp =
-                        UnixTimeStamp::new(t).map_err(|_| Error::other("时间戳超出 SFTP 范围"))?;
+                    let stamp = UnixTimeStamp::new(t).map_err(|_| {
+                        Error::other(tr!(
+                            "时间戳超出 SFTP 范围",
+                            "Timestamp outside the SFTP range"
+                        ))
+                    })?;
                     attrs.time(stamp, stamp);
                 }
                 rpc(f.set_metadata(attrs.create()))

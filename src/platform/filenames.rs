@@ -8,7 +8,10 @@ use std::{
 
 pub fn destination_name(name: &OsStr) -> Result<()> {
     if Path::new(name).file_name() != Some(name) || name.as_encoded_bytes().contains(&0) {
-        return Err(Error::new(ErrorKind::InvalidInput, "无效的本机子项名称"));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            tr!("无效的本机子项名称", "Invalid local entry name"),
+        ));
     }
     #[cfg(target_os = "macos")]
     mac_name(name)?;
@@ -22,7 +25,10 @@ fn mac_name(name: &OsStr) -> Result<()> {
     if name.to_str().is_none() {
         return Err(Error::new(
             ErrorKind::InvalidInput,
-            "macOS 无法无损保存非 UTF-8 文件名，请改名后重试",
+            tr!(
+                "macOS 无法无损保存非 UTF-8 文件名，请改名后重试",
+                "macOS cannot preserve a non-UTF-8 filename. Rename it and retry."
+            ),
         ));
     }
     Ok(())
@@ -33,7 +39,10 @@ fn windows_name(name: &OsStr) -> Result<()> {
     let Some(text) = name.to_str() else {
         return Err(Error::new(
             ErrorKind::InvalidInput,
-            "Windows 无法无损表示此文件名",
+            tr!(
+                "Windows 无法无损表示此文件名",
+                "Windows cannot represent this filename exactly"
+            ),
         ));
     };
     let stem = text
@@ -60,7 +69,10 @@ fn windows_name(name: &OsStr) -> Result<()> {
     {
         return Err(Error::new(
             ErrorKind::InvalidInput,
-            "Windows 保留或非法文件名，请改名后重试",
+            tr!(
+                "Windows 保留或非法文件名，请改名后重试",
+                "Reserved or invalid Windows filename. Rename it and retry."
+            ),
         ));
     }
     Ok(())

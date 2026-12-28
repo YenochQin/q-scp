@@ -56,7 +56,7 @@ impl Space {
 
     pub fn expand(self, base: &Path, home: &Path, input: &str) -> Result<PathBuf> {
         if input.is_empty() || input.contains('\0') {
-            return Err(Error::other("请输入有效的路径"));
+            return Err(Error::other(tr!("请输入有效的路径", "Enter a valid path")));
         }
         let (base, input) = match input {
             "~" => return Ok(home.to_owned()),
@@ -67,7 +67,10 @@ impl Space {
         match self {
             Self::Sftp => {
                 if !representable(Path::new(input)) {
-                    return Err(Error::other("本机无法无损表示此 SFTP 路径"));
+                    return Err(Error::other(tr!(
+                        "本机无法无损表示此 SFTP 路径",
+                        "This system cannot represent the SFTP path exactly"
+                    )));
                 }
                 if input.starts_with('/') {
                     path = "/".into();
@@ -85,14 +88,22 @@ impl Space {
             Self::Local => {
                 let input = Path::new(input);
                 if input.has_root() && !input.is_absolute() {
-                    return Err(Error::other("请指定盘符或完整的 UNC 路径"));
+                    return Err(Error::other(tr!(
+                        "请指定盘符或完整的 UNC 路径",
+                        "Specify a drive letter or a full UNC path"
+                    )));
                 }
                 for part in input.components() {
                     match part {
                         Component::Prefix(prefix) if input.is_absolute() => {
                             path = prefix.as_os_str().into()
                         }
-                        Component::Prefix(_) => return Err(Error::other("请使用完整的本机路径")),
+                        Component::Prefix(_) => {
+                            return Err(Error::other(tr!(
+                                "请使用完整的本机路径",
+                                "Use a full local path"
+                            )));
+                        }
                         Component::RootDir => path.push(std::path::MAIN_SEPARATOR_STR),
                         Component::Normal(name) => path.push(name),
                         Component::ParentDir => {
@@ -117,7 +128,10 @@ impl Space {
 
     pub fn ancestors(self, path: &Path) -> Result<impl Iterator<Item = &Path>> {
         if !self.valid(path) {
-            return Err(Error::other("无效的目录路径"));
+            return Err(Error::other(tr!(
+                "无效的目录路径",
+                "Invalid directory path"
+            )));
         }
         let mut parts: Vec<_> = path
             .ancestors()

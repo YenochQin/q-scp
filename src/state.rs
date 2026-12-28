@@ -190,7 +190,8 @@ impl Writer {
     }
     pub fn register_record(&self, record: Record) -> io::Result<Ticket> {
         let mut nonce = [0; 16];
-        getrandom::fill(&mut nonce).map_err(|_| Error::other("无法分配任务编号"))?;
+        getrandom::fill(&mut nonce)
+            .map_err(|_| Error::other(tr!("无法分配任务编号", "Cannot allocate a task ID")))?;
         let id = format!("task-{:032x}.json", u128::from_ne_bytes(nonce));
         let ticket = Ticket {
             id,
@@ -209,12 +210,13 @@ impl Ticket {
         self.writer
             .0
             .send(Write::Task(self.id.clone(), Box::new(record), ack))
-            .map_err(|_| Error::other("状态写入线程已停止"))
+            .map_err(|_| Error::other(tr!("状态写入线程已停止", "State writer stopped")))
     }
     pub fn checkpoint(&self, record: Record) -> io::Result<()> {
         let (tx, rx) = mpsc::channel();
         self.send(record, Some(tx))?;
-        rx.recv().map_err(|_| Error::other("状态写入线程已停止"))?
+        rx.recv()
+            .map_err(|_| Error::other(tr!("状态写入线程已停止", "State writer stopped")))?
     }
     pub fn forget(self) {
         self.writer.forget(self.id);
@@ -233,13 +235,22 @@ pub struct Loaded {
 }
 impl Store {
     pub fn open() -> io::Result<Loaded> {
-        Self::at(
-            crate::platform::state_dir().ok_or_else(|| Error::other("没有可用的用户状态目录"))?,
-        )
+        Self::at(crate::platform::state_dir().ok_or_else(|| {
+            Error::other(tr!(
+                "没有可用的用户状态目录",
+                "No user state directory available"
+            ))
+        })?)
     }
     pub fn at(dir: PathBuf) -> io::Result<Loaded> {
-        let lock =
-            crate::platform::PrivateLock::acquire(&dir, ".lock", "状态目录已被其他实例占用")?;
+        let lock = crate::platform::PrivateLock::acquire(
+            &dir,
+            ".lock",
+            tr!(
+                "状态目录已被其他实例占用",
+                "Another instance is using the state directory"
+            ),
+        )?;
         let mut interrupted = Vec::new();
         let mut settings = Settings::default();
         let mut damaged = false;
@@ -276,10 +287,12 @@ impl Store {
                         Write::Task(id, v, ack) => {
                             let result = save(&lock, &id, &v);
                             if let Some(ack) = ack {
-                                let response = result
-                                    .as_ref()
-                                    .map(|_| ())
-                                    .map_err(|_| Error::other("无法写入恢复记录，停止传输"));
+                                let response = result.as_ref().map(|_| ()).map_err(|_| {
+                                    Error::other(tr!(
+                                        "无法写入恢复记录，停止传输",
+                                        "Cannot write recovery record. Transfer stopped."
+                                    ))
+                                });
                                 let _ = ack.send(response);
                             }
                             result
@@ -317,7 +330,10 @@ impl Store {
 pub(crate) fn read<T: serde::de::DeserializeOwned>(file: File) -> io::Result<T> {
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > 16 * 1024 * 1024 {
-        return Err(Error::other("记录不是常规文件或超过 16 MiB"));
+        return Err(Error::other(tr!(
+            "记录不是常规文件或超过 16 MiB",
+            "Record is not a regular file or exceeds 16 MiB"
+        )));
     }
     Ok(serde_json::from_reader(std::io::BufReader::new(file))?)
 }

@@ -12,6 +12,20 @@ Linux 双栏文件管理器，采用 Rust、CPUI 和 Tokio。当前版本为 **0
 
 预编译候选包适用于 Linux x86_64、glibc 2.43 及以上。安装后可以从应用菜单启动，也可执行 `q-scp --check` 查看依赖提示，或执行 `q-scp --demo` 体验临时本机双栏。
 
+### Arch Linux 和 CachyOS 安装或更新
+
+在仓库根目录执行以下命令。如果还没有生成安装包，先运行 `python3 scripts/package.py --arch`。
+
+```fish
+sudo pacman -U target/dist/0.3.0-rc.3/q-scp-0.3.0rc3-1-x86_64.pkg.tar.zst
+```
+
+输出目录使用发布版本号 `0.3.0-rc.3`，Arch 安装包文件名使用 `0.3.0rc3-1`。如果单独下载了安装包，请在下载目录执行 `sudo pacman -U ./q-scp-0.3.0rc3-1-x86_64.pkg.tar.zst`。
+
+## 界面语言
+
+默认使用简体中文。打开右栏「主页 → 设置 / Settings」，在「语言 / Language」中选择 English，点击「保存 / Save」后立即切换，下次启动沿用该选择。切回中文时选择「Home → Settings → 简体中文 → Save」。切换语言不影响已有连接和传输任务。
+
 ## 服务器主页和默认目录
 
 - **快速连接**。在右栏输入 SSH 别名或 `user@host`。直接连接不会自动保存为卡片。
@@ -25,6 +39,7 @@ Linux 双栏文件管理器，采用 Rust、CPUI 和 Tokio。当前版本为 **0
 
 ```json
 {
+  "language": "zh-CN",
   "local_start": "~/work",
   "remote_start": "/data",
   "font_family": "",

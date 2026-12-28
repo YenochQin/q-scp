@@ -115,7 +115,11 @@ impl Browser {
             status: if desktop {
                 String::new()
             } else {
-                "同名不覆盖 · 复制文件夹时包含隐藏项".into()
+                tr!(
+                    "同名不覆盖 · 复制文件夹时包含隐藏项",
+                    "Existing files are kept · Folder copies include hidden files"
+                )
+                .into()
             },
             queue: Queue::default(),
             local_refresh: None,
@@ -234,22 +238,29 @@ impl Browser {
         }
         if self.exit == Exit::Confirm {
             ui.row().w_fill().gap(8).p(8).items_center().children(|ui| {
-                ui.text("仍有传输任务");
-                if ui.button("传完退出").clicked() {
+                ui.text(tr!("仍有传输任务", "Transfers are still active"));
+                if ui.button(tr!("传完退出", "Quit when done")).clicked() {
                     self.exit = Exit::Waiting;
                 }
-                if ui.button("取消任务并退出").danger().clicked() {
+                if ui
+                    .button(tr!("取消任务并退出", "Cancel transfers and quit"))
+                    .danger()
+                    .clicked()
+                {
                     self.exit = Exit::Waiting;
                     self.queue.cancel_all();
                 }
-                if ui.button("返回").clicked() {
+                if ui.button(tr!("返回", "Back")).clicked() {
                     self.exit = Exit::Open;
                 }
             });
         } else if self.exit == Exit::Waiting {
             ui.row().gap(8).items_center().children(|ui| {
-                ui.text("任务结束后退出，等待中的冲突仍需处理");
-                if ui.button("返回").small().clicked() {
+                ui.text(tr!(
+                    "任务结束后退出，等待中的冲突仍需处理",
+                    "Quitting after transfers. Resolve pending conflicts first."
+                ));
+                if ui.button(tr!("返回", "Back")).small().clicked() {
                     self.exit = Exit::Open;
                 }
             });
@@ -269,22 +280,36 @@ impl Browser {
             } else if server.current.disconnect_requested {
                 let mut disconnect = false;
                 ui.row().w_fill().gap(6).p(6).items_center().children(|ui| {
-                    ui.text("当前服务器有活动任务").text_sm();
-                    if ui.button("传完断开").small().clicked() {
+                    ui.text(tr!("当前服务器有活动任务", "Active transfers"))
+                        .text_sm();
+                    if ui
+                        .button(tr!("传完断开", "Disconnect when done"))
+                        .small()
+                        .clicked()
+                    {
                         server.current.drain = true;
                         server.current.disconnect_requested = false;
                     }
-                    if ui.button("切换服务器，保留任务").small().clicked() {
+                    if ui
+                        .button(tr!("切换服务器，保留任务", "Keep transfers"))
+                        .small()
+                        .clicked()
+                    {
                         disconnect = true;
                     }
-                    if ui.button("取消任务并断开").small().danger().clicked() {
+                    if ui
+                        .button(tr!("取消任务并断开", "Cancel and disconnect"))
+                        .small()
+                        .danger()
+                        .clicked()
+                    {
                         for job in related {
                             job.cancel();
                         }
                         server.current.drain = true;
                         server.current.disconnect_requested = false;
                     }
-                    if ui.button("返回").small().clicked() {
+                    if ui.button(tr!("返回", "Back")).small().clicked() {
                         server.current.closing_tab = false;
                         server.current.disconnect_requested = false;
                     }
@@ -328,7 +353,11 @@ impl Browser {
         self.copying = true;
         let path = batch.destination.path.clone();
         let label = format!("{} · {}", direction(source), display(path.as_os_str()));
-        self.status = format!("正在复制 {} 项 · {label}", batch.entries.len());
+        self.status = trf!(
+            "正在复制 {} 项 · {label}",
+            "Copying {} items · {label}",
+            batch.entries.len()
+        );
         let tx = self.tx.clone();
         let wake = ui.waker();
         self.runtime.spawn_blocking(move || {
@@ -341,9 +370,13 @@ impl Browser {
             let n = failures.len();
             let count = batch.entries.len() - n;
             let result = if n == 0 {
-                format!("完成 {count} 项 · {label}")
+                trf!("完成 {count} 项 · {label}", "{count} completed · {label}")
             } else {
-                format!("完成 {count} 项，失败 {n} 项 · {}", failures.join(" | "))
+                trf!(
+                    "完成 {count} 项，失败 {n} 项 · {}",
+                    "{count} completed, {n} failed · {}",
+                    failures.join(" | ")
+                )
             };
             let _ = tx.send(Event::Copied {
                 target,
@@ -357,9 +390,9 @@ impl Browser {
 
 fn direction(side: usize) -> &'static str {
     if side == 0 {
-        "上传 → 服务器（本机模拟）"
+        tr!("上传 → 服务器（本机模拟）", "Upload → Server (local demo)")
     } else {
-        "下载 → 本机"
+        tr!("下载 → 本机", "Download → Local")
     }
 }
 
@@ -392,9 +425,9 @@ fn file_table(
     let color = ui.theme().accent;
     let draggable = p.ready() && crate::platform::require_transfer().is_ok();
     let entries = p.listing.as_ref().map_or(&[][..], |l| &l.entries[..]);
-    let mut columns = vec![TableColumn::new("名称")];
+    let mut columns = vec![TableColumn::new(tr!("名称", "Name"))];
     if width >= 350. {
-        columns.push(TableColumn::new("大小").w(96));
+        columns.push(TableColumn::new(tr!("大小", "Size")).w(96));
     }
     ui.table(&columns, entries.len())
         .row_height(ROW_HEIGHT)
@@ -417,9 +450,17 @@ fn file_table(
                 let (icon, ink, suffix) = match entry.kind {
                     Kind::Directory => (IconName::Folder, color, "/"),
                     Kind::File => (IconName::File, ui.theme().foreground, ""),
-                    Kind::Link => (IconName::Link, ui.theme().muted, " [链接]"),
-                    Kind::Unknown => (IconName::File, ui.theme().muted, " [未知]"),
-                    Kind::Unsupported => (IconName::Warning, ui.theme().danger, " [不支持]"),
+                    Kind::Link => (IconName::Link, ui.theme().muted, tr!(" [链接]", " [link]")),
+                    Kind::Unknown => (
+                        IconName::File,
+                        ui.theme().muted,
+                        tr!(" [未知]", " [unknown]"),
+                    ),
+                    Kind::Unsupported => (
+                        IconName::Warning,
+                        ui.theme().danger,
+                        tr!(" [不支持]", " [unsupported]"),
+                    ),
                 };
                 let band = if accepted {
                     color.alpha(0.23)
@@ -447,7 +488,7 @@ fn file_table(
                     if let Some(size) = entry.size {
                         row.text(format_args!("{} B", size)).muted();
                     } else {
-                        row.text("未知").muted();
+                        row.text(tr!("未知", "Unknown")).muted();
                     }
                 } else {
                     row.text("—").muted();
@@ -467,11 +508,11 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
     let color = ui.theme().accent;
     let remote = matches!(p.endpoint, Endpoint::Remote(_));
     let title = if side == 0 {
-        "本机"
+        tr!("本机", "Local")
     } else if remote {
-        "服务器"
+        tr!("服务器", "Server")
     } else {
-        "服务器 · 本机模拟"
+        tr!("服务器 · 本机模拟", "Server · Local demo")
     };
     let composing = !ui.input().preedit.is_empty();
     let edit = active
@@ -510,9 +551,9 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
             }
             if ui
                 .button(if p.hidden {
-                    "隐藏点文件"
+                    tr!("隐藏点文件", "Hide dotfiles")
                 } else {
-                    "显示点文件"
+                    tr!("显示点文件", "Show dotfiles")
                 })
                 .ghost()
                 .small()
@@ -531,10 +572,10 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
         ui.row().gap(4).children(|ui| {
             if (remote || matches!(p.endpoint, Endpoint::Desktop))
                 && ui
-                    .button("起始")
+                    .button(tr!("起始", "Home"))
                     .outline()
                     .small()
-                    .tooltip("返回登录后的起始目录")
+                    .tooltip(tr!("返回登录后的起始目录", "Return to the login directory"))
                     .clicked()
             {
                 p.revert();
@@ -544,7 +585,7 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
                 .button("←")
                 .outline()
                 .small()
-                .tooltip("后退")
+                .tooltip(tr!("后退", "Back"))
                 .disabled(blocked || p.back.is_empty())
                 .clicked()
             {
@@ -554,14 +595,14 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
                 .button("→")
                 .outline()
                 .small()
-                .tooltip("前进")
+                .tooltip(tr!("前进", "Forward"))
                 .disabled(blocked || p.forward.is_empty())
                 .clicked()
             {
                 nav = Some((p.forward.last().unwrap().clone(), Move::Forward));
             }
             if ui
-                .button("上级")
+                .button(tr!("上级", "Up"))
                 .icon(IconName::ArrowUp)
                 .outline()
                 .small()
@@ -571,7 +612,7 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
                 nav = Some((p.path().parent().unwrap().to_owned(), Move::Visit));
             }
             if ui
-                .button("刷新")
+                .button(tr!("刷新", "Refresh"))
                 .icon(IconName::Refresh)
                 .outline()
                 .small()
@@ -589,7 +630,9 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
                 .w_fill()
                 .disabled(address_blocked);
             let addr = if side == 1 {
-                field.clearable().placeholder("输入或粘贴服务器路径")
+                field
+                    .clearable()
+                    .placeholder(tr!("输入或粘贴服务器路径", "Enter or paste a server path"))
             } else {
                 field
             }
@@ -620,7 +663,7 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
                 }
             }
             let go = ui
-                .button("跳转")
+                .button(tr!("跳转", "Go"))
                 .outline()
                 .disabled(address_blocked)
                 .clicked();
@@ -726,14 +769,15 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
         if p.loading
             && let Some(listing) = p.listing.as_ref().filter(|l| l.partial)
         {
-            ui.text(format_args!(
+            ui.text(trf!(
                 "正在读取 · 全选仅含已加载的 {} 项",
+                "Loading · Select all includes only the {} loaded entries",
                 listing.entries.len()
             ))
             .muted()
             .text_sm();
         } else if p.loading {
-            ui.text("正在读取…").muted();
+            ui.text(tr!("正在读取…", "Loading…")).muted();
         } else if let Some(err) = &p.error {
             let danger = ui.theme().danger;
             ui.text(err)
@@ -742,10 +786,15 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
                 .text_color(danger)
                 .tooltip(err);
         } else if p.listing.as_ref().is_some_and(|l| l.partial) {
-            ui.text("目录不完整，请刷新").muted();
+            ui.text(tr!(
+                "目录不完整，请刷新",
+                "Incomplete listing. Refresh to retry."
+            ))
+            .muted();
         } else {
-            ui.text(format_args!(
+            ui.text(trf!(
                 "共 {} 项  ·  已选 {} 项",
+                "{} items  ·  {} selected",
                 p.listing.as_ref().map_or(0, |l| l.entries.len()),
                 p.selected.len()
             ))
@@ -783,7 +832,10 @@ impl App for Browser {
                         app.open_window(Window::MAIN, options);
                     }
                     Err(error) => {
-                        eprintln!("无法恢复窗口 · {error}");
+                        eprintln!(
+                            "{}",
+                            trf!("无法恢复窗口 · {error}", "Cannot restore window · {error}")
+                        );
                         app.quit();
                     }
                 }
@@ -799,7 +851,11 @@ impl App for Browser {
             return false;
         }
         if self.copying {
-            self.status = "正在复制，请等待完成后关闭".into();
+            self.status = tr!(
+                "正在复制，请等待完成后关闭",
+                "Copy in progress. Wait before closing."
+            )
+            .into();
         }
         if !self.copying {
             self.drag = None;
@@ -830,6 +886,8 @@ impl App for Browser {
                 self.active = 0;
             }
         }
+        ui.set_locale(crate::language::Language::current().locale());
+        ui.set_title(crate::window_title());
         let browsing = self.server.is_some();
         let connected = self
             .server
@@ -849,7 +907,13 @@ impl App for Browser {
                 drag.invalidate();
             }
         }
-        let available = width - 152.;
+        let controls_width =
+            if crate::language::Language::current() == crate::language::Language::English {
+                132.
+            } else {
+                110.
+            };
+        let available = width - 42. - controls_width;
         if !self.started {
             self.started = true;
             if self.split <= 0. {
@@ -946,7 +1010,7 @@ impl App for Browser {
                 }
                 if let Some(warning) = self.state.warning() {
                     let danger = ui.theme().danger;
-                    ui.text("状态未完整保存")
+                    ui.text(tr!("状态未完整保存", "State not fully saved"))
                         .text_color(danger)
                         .tooltip(warning);
                 }
@@ -964,20 +1028,20 @@ impl App for Browser {
             };
             ui.resizable(&mut self.split)
                 .min(285)
-                .min_rest(395)
+                .min_rest(285. + controls_width)
                 .first(|ui| {
                     *a = pane(ui, left, 0, pane_input(0), left_width);
                 })
                 .second(|ui| {
                     ui.row().fill().children(|ui| {
                         ui.column()
-                            .w(110)
+                            .w(controls_width)
                             .h_fill()
                             .px(10)
                             .gap(14)
                             .justify_center()
                             .children(|ui| {
-                                for (i, label) in ["上传 →", "← 下载"].iter().enumerate() {
+                                for (i, label) in [tr!("上传 →", "Upload →"), tr!("← 下载", "← Download")].iter().enumerate() {
                                     let button = ui
                                         .button(label)
                                         .w_fill()
@@ -1025,9 +1089,9 @@ impl App for Browser {
             let hint = if let Some(d) = &self.drag {
                 ui.drag_preview(|ui| {
                     let verb = if d.source == 0 {
-                        "上传 →"
+                        tr!("上传 →", "Upload →")
                     } else {
-                        "← 下载"
+                        tr!("← 下载", "← Download")
                     };
                     ui.text(format_args!("{verb}  {}", d.caption))
                         .w(188)
@@ -1049,9 +1113,9 @@ impl App for Browser {
                     && let Ok(path) = source.hint(dest)
                 {
                     let direction = if side == 0 {
-                        "上传 → 服务器"
+                        tr!("上传 → 服务器", "Upload → Server")
                     } else {
-                        "下载 → 本机"
+                        tr!("下载 → 本机", "Download → Local")
                     };
                     format!("{direction} · {} · {path}", host.address)
                 } else {
@@ -1077,7 +1141,7 @@ impl App for Browser {
                 let detail = if let Err(reason) = transfer_support {
                     reason
                 } else if browsing && self.status.is_empty() {
-                    "复制目录包含隐藏项 · 如两端共享存储，请先确认源与目标不重叠"
+                    tr!("复制目录包含隐藏项 · 如两端共享存储，请先确认源与目标不重叠", "Folder copies include hidden files · On shared storage, check that source and destination do not overlap")
                 } else {
                     &self.status
                 };

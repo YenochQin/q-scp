@@ -39,10 +39,16 @@ impl PrivateLock {
 
     fn recheck(&self) -> Result<()> {
         if private_dir(&self.path, false)?.identity()? != self.dir.identity()? {
-            return Err(Error::other("私有目录已更换，请重新启动"));
+            return Err(Error::other(tr!(
+                "私有目录已更换，请重新启动",
+                "Private directory replaced. Restart q-scp."
+            )));
         }
         if self.dir.stat(self.lock_name.as_ref())?.id != Some(self.dir.file_identity(&self.lock)?) {
-            return Err(Error::other("锁文件已更换，请重新启动"));
+            return Err(Error::other(tr!(
+                "锁文件已更换，请重新启动",
+                "Lock file replaced. Restart q-scp."
+            )));
         }
         Ok(())
     }
@@ -75,7 +81,10 @@ impl PrivateLock {
             file.sync_all()?;
             self.recheck()?;
             if !owned() {
-                return Err(Error::other("私有临时文件已更换"));
+                return Err(Error::other(tr!(
+                    "私有临时文件已更换",
+                    "Private temporary file replaced"
+                )));
             }
             self.dir.commit(&temp, name.as_ref(), replace)
         })();

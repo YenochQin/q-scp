@@ -52,7 +52,10 @@ fn generation(p: &Panel) -> Option<u64> {
 
 impl Drag {
     pub fn invalidate(&mut self) {
-        self.initial = Err("窗口尺寸或显示比例已变化，请重新拖动");
+        self.initial = Err(tr!(
+            "窗口尺寸或显示比例已变化，请重新拖动",
+            "Window size or scale changed. Drag again."
+        ));
     }
 
     pub fn start_pair(panels: [&Panel; 2], at: Origin) -> Self {
@@ -64,7 +67,7 @@ impl Drag {
         };
         let first = display(&p.listing.as_ref().unwrap().entries[at.row].name);
         let caption = if rows.len() > 1 {
-            format!("{first} 等 {} 项", rows.len())
+            trf!("{first} 等 {} 项", "{first} · {} selected", rows.len())
         } else {
             first
         };
@@ -86,12 +89,15 @@ impl Drag {
         self.initial?;
         if self.generation != generation(panels[1]) || self.versions != panels.map(Panel::sequence)
         {
-            return Err("目录或连接已变化，请重新拖动");
+            return Err(tr!(
+                "目录或连接已变化，请重新拖动",
+                "Directory or connection changed. Drag again."
+            ));
         }
         let side = 1 - self.source;
         panels[self.source].check_paths(panels[side])?;
         if actions[self.source].hover.is_some() {
-            return Err("不能投放到同一栏");
+            return Err(tr!("不能投放到同一栏", "Drop in the opposite pane"));
         }
         match actions[side].hover {
             Some(Zone::Current) => Ok(None),
@@ -100,8 +106,14 @@ impl Drag {
             {
                 Ok(Some(i))
             }
-            Some(Zone::Row(_)) => Err("只能投放到真实目录，不能投放到文件或链接"),
-            _ => Err("请拖到对侧空白处、地址栏或目录"),
+            Some(Zone::Row(_)) => Err(tr!(
+                "只能投放到真实目录，不能投放到文件或链接",
+                "Drop on a directory, not a file or link"
+            )),
+            _ => Err(tr!(
+                "请拖到对侧空白处、地址栏或目录",
+                "Drop on empty space, the address bar or a directory in the other pane"
+            )),
         }
     }
 
@@ -117,12 +129,13 @@ impl Drag {
             &src.entries[self.rows[0]].name,
         );
         let verb = if self.source == 0 {
-            "上传 →"
+            tr!("上传 →", "Upload →")
         } else {
-            "← 下载"
+            tr!("← 下载", "← Download")
         };
-        format!(
+        trf!(
             "{verb} {} 项 · {}",
+            "{verb} {} selected · {}",
             self.rows.len(),
             display(path.as_os_str())
         )

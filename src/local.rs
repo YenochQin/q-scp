@@ -27,9 +27,9 @@ impl Root {
         let location = Location {
             root: self.clone(),
             path: path.to_owned(),
-            id: dir
-                .local_id()?
-                .ok_or_else(|| io::Error::other("目录身份未知"))?,
+            id: dir.local_id()?.ok_or_else(|| {
+                io::Error::other(tr!("目录身份未知", "Unknown directory identity"))
+            })?,
         };
         read_entries(path, &dir, hidden, Some(location), preview)
     }
@@ -39,7 +39,10 @@ impl Location {
     pub(crate) fn reopen(&self) -> io::Result<Directory> {
         let dir = self.root.directory(&self.path)?;
         if dir.local_id()?.as_ref() != Some(&self.id) {
-            return Err(io::Error::other("目录已更换，请刷新"));
+            return Err(io::Error::other(tr!(
+                "目录已更换，请刷新",
+                "Directory replaced. Refresh to continue."
+            )));
         }
         Ok(dir)
     }
@@ -48,7 +51,10 @@ impl Location {
         Ok(Self {
             root: self.root.clone(),
             path: self.path.join(&entry.name),
-            id: entry.id.clone().ok_or("目录身份未知")?,
+            id: entry
+                .id
+                .clone()
+                .ok_or(tr!("目录身份未知", "Unknown directory identity"))?,
         })
     }
 }

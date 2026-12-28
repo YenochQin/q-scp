@@ -29,6 +29,7 @@ impl Profile {
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Preferences {
+    pub language: crate::language::Language,
     pub font_family: String,
     pub local_start: String,
     pub remote_start: String,
@@ -45,9 +46,10 @@ fn validate_path(space: Space, value: &str) -> io::Result<()> {
     {
         Ok(())
     } else {
-        Err(Error::other(
+        Err(Error::other(tr!(
             "默认路径需为绝对路径、~ 或 ~/子目录，也可留空",
-        ))
+            "Use an absolute path, ~ or ~/folder, or leave blank"
+        )))
     }
 }
 
@@ -61,7 +63,7 @@ pub fn initial_path(space: Space, home: &Path, configured: &str) -> Option<PathB
 impl Preferences {
     pub fn validate(&self) -> io::Result<()> {
         if self.font_family.contains(char::is_control) || self.font_family.len() > 256 {
-            return Err(Error::other("字体名称无效"));
+            return Err(Error::other(tr!("字体名称无效", "Invalid font family")));
         }
         validate_path(Space::Local, &self.local_start)?;
         validate_path(Space::Sftp, &self.remote_start)?;
@@ -70,10 +72,16 @@ impl Preferences {
             p.target.validate().map_err(|e| Error::other(e.message()))?;
             validate_path(Space::Sftp, &p.start)?;
             if p.name.contains(char::is_control) || p.group.contains(char::is_control) {
-                return Err(Error::other("名称或分组不能包含控制字符"));
+                return Err(Error::other(tr!(
+                    "名称或分组不能包含控制字符",
+                    "Names and groups cannot contain control characters"
+                )));
             }
             if !seen.insert(&p.target) {
-                return Err(Error::other("相同 SSH 地址与端口已保存"));
+                return Err(Error::other(tr!(
+                    "相同 SSH 地址与端口已保存",
+                    "This SSH address and port are already saved"
+                )));
             }
         }
         Ok(())
@@ -111,7 +119,14 @@ fn migrate(dir: &Path, legacy: &Path) -> io::Result<()> {
     };
     let prefs: Preferences = state::read(file)?;
     prefs.validate()?;
-    let lock = crate::platform::PrivateLock::acquire(dir, ".servers.lock", "另一实例正在迁移配置")?;
+    let lock = crate::platform::PrivateLock::acquire(
+        dir,
+        ".servers.lock",
+        tr!(
+            "另一实例正在迁移配置",
+            "Another instance is migrating settings"
+        ),
+    )?;
     match lock.save("servers.json", &serde_json::to_vec(&prefs)?, false) {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
         result => result,
@@ -124,9 +139,10 @@ pub fn load(dir: &Path) -> io::Result<Preferences> {
             Ok(v) => v,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Preferences::default()),
             Err(_) => {
-                return Err(Error::other(
+                return Err(Error::other(tr!(
                     "无法读取 servers.json，请检查权限或 JSON 格式",
-                ));
+                    "Cannot read servers.json. Check permissions and JSON syntax."
+                )));
             }
         };
     prefs.validate()?;
@@ -138,10 +154,16 @@ pub fn save(dir: &Path, previous: &Preferences, next: &Preferences) -> io::Resul
     let lock = crate::platform::PrivateLock::acquire(
         dir,
         ".servers.lock",
-        "另一实例正在保存配置，请稍后重试",
+        tr!(
+            "另一实例正在保存配置，请稍后重试",
+            "Another instance is saving settings. Try again later."
+        ),
     )?;
     if load(dir)? != *previous {
-        return Err(Error::other("配置已在外部修改，请重启后重试"));
+        return Err(Error::other(tr!(
+            "配置已在外部修改，请重启后重试",
+            "Settings changed externally. Restart q-scp and retry."
+        )));
     }
     state::save(&lock, "servers.json", next)
 }
@@ -175,7 +197,10 @@ fn collect(
 ) -> io::Result<()> {
     let path = path.canonicalize()?;
     if !path.starts_with(base) || seen.len() >= 128 {
-        return Err(Error::other("Include 超出导入范围"));
+        return Err(Error::other(tr!(
+            "Include 超出导入范围",
+            "Include path outside the import scope"
+        )));
     }
     if !seen.insert(path.clone()) {
         return Ok(());
@@ -183,12 +208,18 @@ fn collect(
     let f = crate::platform::read_config(&path)?;
     let m = f.metadata()?;
     if !m.is_file() || m.len() > 1024 * 1024 {
-        return Err(Error::other("仅支持不超过 1 MiB 的 SSH 配置文件"));
+        return Err(Error::other(tr!(
+            "仅支持不超过 1 MiB 的 SSH 配置文件",
+            "SSH configuration files must be 1 MiB or smaller"
+        )));
     }
     let mut data = Vec::new();
     f.take(1024 * 1024 + 1).read_to_end(&mut data)?;
     if data.len() > 1024 * 1024 {
-        return Err(Error::other("SSH 配置过大"));
+        return Err(Error::other(tr!(
+            "SSH 配置过大",
+            "SSH configuration too large"
+        )));
     }
     for line in String::from_utf8_lossy(&data).lines() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -234,7 +265,10 @@ fn include(
     result: &mut Aliases,
 ) -> io::Result<()> {
     let Some(raw) = pattern.file_name().and_then(|v| v.to_str()) else {
-        return Err(Error::other("无效 Include"));
+        return Err(Error::other(tr!(
+            "无效 Include",
+            "Invalid Include directive"
+        )));
     };
     if let Some((prefix, suffix)) = raw.split_once('*') {
         let parent = pattern.parent().unwrap().canonicalize()?;
@@ -242,7 +276,10 @@ fn include(
             || (parent == base && !suffix.ends_with(".conf"))
             || suffix.contains('*')
         {
-            return Err(Error::other("不支持该 Include 模式"));
+            return Err(Error::other(tr!(
+                "不支持该 Include 模式",
+                "Unsupported Include pattern"
+            )));
         }
         for item in fs::read_dir(parent)? {
             let entry = item?;

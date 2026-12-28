@@ -119,7 +119,10 @@ pub fn pin(path: &Path) -> Result<Box<dyn Pinned>> {
 
 fn leaf(name: &OsStr) -> Result<&OsStr> {
     if Path::new(name).file_name() != Some(name) {
-        return Err(Error::other("本机操作只允许单个子项名称"));
+        return Err(Error::other(tr!(
+            "本机操作只允许单个子项名称",
+            "Local operations require a single entry name"
+        )));
     }
     Ok(name)
 }
@@ -204,7 +207,10 @@ pub(super) fn private_dir(path: &Path, create: bool) -> Result<Box<dyn PrivateDi
     let dir = Directory::browse(path)?;
     let meta = dir.0.metadata()?;
     if meta.uid() != rustix::process::geteuid().as_raw() || meta.permissions().mode() & 0o077 != 0 {
-        return Err(Error::other("目录需为当前用户私有目录（0700）"));
+        return Err(Error::other(tr!(
+            "目录需为当前用户私有目录（0700）",
+            "The directory must be private to the current user (0700)"
+        )));
     }
     Ok(Box::new(dir))
 }
@@ -223,7 +229,10 @@ impl PrivateDirectory for Directory {
             || m.nlink() != 1
             || m.mode() & 0o077 != 0
         {
-            return Err(Error::other("锁文件不是当前用户的私有常规文件"));
+            return Err(Error::other(tr!(
+                "锁文件不是当前用户的私有常规文件",
+                "The lock must be a private regular file owned by the current user"
+            )));
         }
         Ok(file)
     }
@@ -247,7 +256,10 @@ pub fn legacy_preferences(path: &Path) -> Result<Option<File>> {
             || meta.uid() != rustix::process::geteuid().as_raw()
             || meta.mode() & 0o077 != 0
         {
-            return Err(Error::other("旧服务器配置不是当前用户的私有文件"));
+            return Err(Error::other(tr!(
+                "旧服务器配置不是当前用户的私有文件",
+                "The legacy server configuration must be private to the current user"
+            )));
         }
         Ok(file)
     };

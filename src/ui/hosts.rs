@@ -1,6 +1,7 @@
 //! The server home, opt-in alias import and per-user preferences.
 use super::server::{Phase, Tab};
 use crate::{
+    language::Language,
     profiles::{self, Preferences, Profile},
     remote::Target,
 };
@@ -22,6 +23,7 @@ enum Page {
         remove: bool,
     },
     Defaults {
+        language: Language,
         local: String,
         remote: String,
         font: String,
@@ -49,12 +51,17 @@ impl Hosts {
     pub fn load(&mut self, dir: Option<PathBuf>) {
         self.ssh_dir = crate::platform::ssh_dir();
         let Some(dir) = dir else {
-            self.error = "未找到用户配置目录".into();
+            self.error = tr!(
+                "未找到用户配置目录",
+                "User configuration directory not found"
+            )
+            .into();
             return;
         };
         match profiles::startup(&dir) {
             Ok(prefs) => {
                 self.dir = Some(dir);
+                prefs.language.activate();
                 self.prefs = prefs;
             }
             Err(err) => {
@@ -75,6 +82,7 @@ impl Hosts {
     pub fn settings(&mut self) {
         self.home();
         self.page = Page::Defaults {
+            language: self.prefs.language,
             local: self.prefs.local_start.clone(),
             remote: self.prefs.remote_start.clone(),
             font: self.prefs.font_family.clone(),
@@ -100,7 +108,11 @@ impl Hosts {
             return;
         }
         let Some(dir) = self.dir.clone() else {
-            self.error = "无法写入用户配置，请检查 servers.json".into();
+            self.error = tr!(
+                "无法写入用户配置，请检查 servers.json",
+                "Cannot save settings. Check servers.json."
+            )
+            .into();
             return;
         };
         let previous = self.prefs.clone();
@@ -117,19 +129,26 @@ impl Hosts {
         let result = match rx.try_recv() {
             Ok(value) => value,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err(Error::other("配置操作未完成，请重试")),
+            Err(_) => Err(Error::other(tr!(
+                "配置操作未完成，请重试",
+                "Settings operation interrupted. Retry."
+            ))),
         };
         self.pending = None;
         match result {
             Ok(Update::Saved(next)) => {
                 let font_changed = next.font_family != self.prefs.font_family;
+                next.language.activate();
                 self.prefs = next;
                 self.filter.clear();
                 self.home();
                 self.message = if font_changed {
-                    "已保存，重启后应用新字体"
+                    tr!(
+                        "已保存，重启后应用新字体",
+                        "Saved. Restart to apply the new font."
+                    )
                 } else {
-                    "已保存"
+                    tr!("已保存", "Saved")
                 }
                 .into();
             }
@@ -144,10 +163,17 @@ impl Hosts {
                     })
                     .map(|name| (name, false))
                     .collect();
-                self.message = format!("可导入 {} 个别名 · 已跳过已保存项和通配规则", items.len());
+                self.message = trf!(
+                    "可导入 {} 个别名 · 已跳过已保存项和通配规则",
+                    "{} aliases available · saved entries and wildcard rules excluded",
+                    items.len()
+                );
                 if found.skipped > 0 {
-                    self.message
-                        .push_str(&format!(" · {} 个 Include 未读取", found.skipped));
+                    self.message.push_str(&trf!(
+                        " · {} 个 Include 未读取",
+                        " · {} unread includes",
+                        found.skipped
+                    ));
                 }
                 self.page = Page::Import(items);
             }
@@ -165,7 +191,7 @@ impl Hosts {
         last: &Option<Target>,
     ) -> Option<Target> {
         if self.pending.is_some() {
-            ui.text("正在处理配置…").muted();
+            ui.text(tr!("正在处理配置…", "Updating settings…")).muted();
             return None;
         }
         if !self.error.is_empty() {
@@ -186,11 +212,11 @@ impl Hosts {
             Page::List => {
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
                     if ui
-                        .button("新增")
+                        .button(tr!("新增", "Add"))
                         .icon(IconName::Plus)
                         .small()
                         .outline()
-                        .tooltip("新建服务器配置")
+                        .tooltip(tr!("新建服务器配置", "Add a server"))
                         .clicked()
                     {
                         let mut draft = Profile::default();
@@ -204,18 +230,21 @@ impl Hosts {
                         });
                     }
                     import = ui
-                        .button("导入 SSH")
+                        .button(tr!("导入 SSH", "Import SSH"))
                         .icon(IconName::Download)
                         .small()
                         .outline()
-                        .tooltip("从 ~/.ssh/config 选择别名")
+                        .tooltip(tr!(
+                            "从 ~/.ssh/config 选择别名",
+                            "Select aliases from ~/.ssh/config"
+                        ))
                         .clicked();
                     if width > 400. {
                         ui.text_input(&mut self.filter)
                             .small()
                             .icon(IconName::Search)
                             .w_fill()
-                            .placeholder("搜索服务器或分组")
+                            .placeholder(tr!("搜索服务器或分组", "Search servers or groups"))
                             .clearable();
                     }
                 });
@@ -224,12 +253,12 @@ impl Hosts {
                         .small()
                         .icon(IconName::Search)
                         .w_fill()
-                        .placeholder("搜索服务器或分组")
+                        .placeholder(tr!("搜索服务器或分组", "Search servers or groups"))
                         .clearable();
                 }
                 if let Some(target) = last {
                     ui.row().gap(7).items_center().children(|ui| {
-                        ui.text("最近").text_sm().muted();
+                        ui.text(tr!("最近", "Recent")).text_sm().muted();
                         if ui
                             .button(&target.host)
                             .small()
@@ -252,13 +281,21 @@ impl Hosts {
                         .children(|ui| {
                             let ink = ui.theme().accent;
                             ui.icon(IconName::Server).size(30).text_color(ink);
-                            ui.heading("保存常用服务器");
-                            ui.text("可直接连接，或从 SSH 配置中选择别名。")
-                                .text_sm()
-                                .muted();
-                            if ui.button("设置默认目录与字体").small().outline().clicked()
+                            ui.heading(tr!("保存常用服务器", "Save your servers"));
+                            ui.text(tr!(
+                                "可直接连接，或从 SSH 配置中选择别名。",
+                                "Connect directly or import aliases from your SSH config."
+                            ))
+                            .text_sm()
+                            .muted();
+                            if ui
+                                .button(tr!("设置语言、默认目录与字体", "Settings"))
+                                .small()
+                                .outline()
+                                .clicked()
                             {
                                 go = Some(Page::Defaults {
+                                    language: self.prefs.language,
                                     local: self.prefs.local_start.clone(),
                                     remote: self.prefs.remote_start.clone(),
                                     font: self.prefs.font_family.clone(),
@@ -279,7 +316,7 @@ impl Hosts {
                         })
                         .collect();
                     filtered.sort_by_key(|(_, p)| (&p.group, p.title()));
-                    ui.text(format_args!("服务器  ·  {}", filtered.len()))
+                    ui.text(trf!("服务器  ·  {}", "Servers  ·  {}", filtered.len()))
                         .text_sm()
                         .muted();
                     let columns = if width < 400. { 1 } else { 2 };
@@ -318,40 +355,59 @@ impl Hosts {
                 remove,
             } => {
                 ui.heading(if index.is_some() {
-                    "编辑服务器"
+                    tr!("编辑服务器", "Edit server")
                 } else {
-                    "新增服务器"
+                    tr!("新增服务器", "Add server")
                 });
                 ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
-                    field(ui, "显示名称", &mut draft.name, "留空使用 SSH 地址");
                     field(
                         ui,
-                        "SSH 别名或 用户@主机",
+                        tr!("显示名称", "Display name"),
+                        &mut draft.name,
+                        tr!("留空使用 SSH 地址", "Leave blank to use the SSH address"),
+                    );
+                    field(
+                        ui,
+                        tr!("SSH 别名或 用户@主机", "SSH alias or user@host"),
                         &mut draft.target.host,
-                        "服务器地址",
+                        tr!("服务器地址", "Server address"),
                     );
                     ui.row().w_fill().gap(8).children(|ui| {
-                        ui.column()
-                            .w(110)
-                            .gap(4)
-                            .children(|ui| field(ui, "端口", &mut draft.target.port, "SSH 配置"));
-                        ui.column()
-                            .w_fill()
-                            .gap(4)
-                            .children(|ui| field(ui, "分组", &mut draft.group, "可选"));
+                        ui.column().w(110).gap(4).children(|ui| {
+                            field(
+                                ui,
+                                tr!("端口", "Port"),
+                                &mut draft.target.port,
+                                tr!("SSH 配置", "SSH config"),
+                            )
+                        });
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            field(
+                                ui,
+                                tr!("分组", "Group"),
+                                &mut draft.group,
+                                tr!("可选", "Optional"),
+                            )
+                        });
                     });
                     field(
                         ui,
-                        "连接后打开",
+                        tr!("连接后打开", "Open on connection"),
                         &mut draft.start,
-                        "继承远端默认目录，例如 /data",
+                        tr!(
+                            "继承远端默认目录，例如 /data",
+                            "Use remote default, e.g. /data"
+                        ),
                     );
-                    ui.text("~ 表示登录目录。保存不会中断现有连接。")
-                        .text_sm()
-                        .muted();
+                    ui.text(tr!(
+                        "~ 表示登录目录。保存不会中断现有连接。",
+                        "~ opens the login directory. Saving keeps connections open."
+                    ))
+                    .text_sm()
+                    .muted();
                 });
                 ui.row().w_fill().gap(6).children(|ui| {
-                    if ui.button("保存").primary().clicked() {
+                    if ui.button(tr!("保存", "Save")).primary().clicked() {
                         let mut next = self.prefs.clone();
                         if let Some(i) = index {
                             next.servers[*i] = draft.clone();
@@ -360,16 +416,20 @@ impl Hosts {
                         }
                         save = Some(next);
                     }
-                    if ui.button("返回").outline().clicked() {
+                    if ui.button(tr!("返回", "Back")).outline().clicked() {
                         go = Some(Page::List);
                     }
                     ui.spacer();
                     if let Some(i) = index
                         && ui
-                            .button(if *remove { "确认移除" } else { "移除" })
+                            .button(if *remove {
+                                tr!("确认移除", "Confirm removal")
+                            } else {
+                                tr!("移除", "Remove")
+                            })
                             .danger()
                             .small()
-                            .tooltip("仅移除 q-scp 配置")
+                            .tooltip(tr!("仅移除 q-scp 配置", "Remove only from q-scp"))
                             .clicked()
                     {
                         if *remove {
@@ -383,54 +443,66 @@ impl Hosts {
                 });
             }
             Page::Defaults {
+                language,
                 local,
                 remote,
                 font,
             } => {
-                ui.heading("默认目录与字体");
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text("语言 / Language");
+                    ui.spacer();
+                    ui.segmented(language).small().children(|group| {
+                        group.item(Language::Chinese, "简体中文");
+                        group.item(Language::English, "English");
+                    });
+                });
                 ui.scroll().w_fill().h_fill().gap(9).children(|ui| {
-                    field(ui, "本机启动目录", local, "留空恢复上次目录");
-                    field(ui, "远端默认目录", remote, "例如 /data");
-                    ui.text("单台服务器的设置优先。两处都留空时恢复上次目录。")
+                    field(ui, tr!("本机启动目录", "Local starting directory"), local, tr!("留空恢复上次目录", "Leave blank to restore the last directory"));
+                    field(ui, tr!("远端默认目录", "Default remote directory"), remote, tr!("例如 /data", "e.g. /data"));
+                    ui.text(tr!("单台服务器的设置优先。两处都留空时恢复上次目录。", "Per-server paths take priority. Leave both blank to restore the last directory."))
                         .text_sm()
                         .muted()
                         .w_fill();
-                    ui.text("可用绝对路径或 ~/子目录，~ 表示主目录。")
+                    ui.text(tr!("可用绝对路径或 ~/子目录，~ 表示主目录。", "Use an absolute path, ~/folder or ~ for home."))
                         .text_sm()
                         .muted()
                         .w_fill();
                     ui.separator();
                     field(
                         ui,
-                        "界面字体（重启生效）",
+                        tr!("界面字体（重启生效）", "Interface font (restart required)"),
                         font,
                         &crate::platform::desktop::fonts().join(" / "),
                     );
-                    ui.text("输入已安装的字体族名，留空恢复默认非衬线字体。")
+                    ui.text(tr!("输入已安装的字体族名，留空恢复默认非衬线字体。", "Enter an installed font family or leave blank for the default."))
                         .w_fill()
                         .text_sm()
                         .muted();
                 });
                 ui.row().gap(7).children(|ui| {
-                    if ui.button("保存").primary().clicked() {
+                    if ui.button(tr!("保存 / Save", "Save")).primary().clicked() {
                         save = Some(Preferences {
+                            language: *language,
                             local_start: local.clone(),
                             remote_start: remote.clone(),
                             font_family: font.trim().to_owned(),
                             servers: self.prefs.servers.clone(),
                         });
                     }
-                    if ui.button("返回").outline().clicked() {
+                    if ui.button(tr!("返回", "Back")).outline().clicked() {
                         go = Some(Page::List);
                     }
                 });
             }
             Page::Import(items) => {
-                ui.heading("导入 SSH 别名");
-                ui.text("只保存选中的别名。主机、用户、端口和密钥仍由 OpenSSH 解析。")
-                    .w_fill()
-                    .text_sm()
-                    .muted();
+                ui.heading(tr!("导入 SSH 别名", "Import SSH aliases"));
+                ui.text(tr!(
+                    "只保存选中的别名。主机、用户、端口和密钥仍由 OpenSSH 解析。",
+                    "Only aliases are saved. OpenSSH resolves hosts, users, ports and keys."
+                ))
+                .w_fill()
+                .text_sm()
+                .muted();
                 ui.scroll().w_fill().h_fill().gap(4).children(|ui| {
                     for (alias, selected) in items.iter_mut() {
                         ui.checkbox(selected, &*alias);
@@ -439,7 +511,7 @@ impl Hosts {
                 ui.row().gap(6).children(|ui| {
                     let n = items.iter().filter(|(_, s)| *s).count();
                     if ui
-                        .button(format_args!("导入 {n} 项"))
+                        .button(trf!("导入 {n} 项", "Import ({n})"))
                         .primary()
                         .disabled(n == 0)
                         .clicked()
@@ -456,7 +528,7 @@ impl Hosts {
                         }
                         save = Some(next);
                     }
-                    if ui.button("返回").outline().clicked() {
+                    if ui.button(tr!("返回", "Back")).outline().clicked() {
                         go = Some(Page::List);
                     }
                 });
@@ -471,13 +543,16 @@ impl Hosts {
         }
         if import {
             let Some(dir) = self.ssh_dir.clone() else {
-                self.error = "找不到本机 .ssh 目录".into();
+                self.error = tr!("找不到本机 .ssh 目录", "Local .ssh directory not found").into();
                 return None;
             };
             self.background(runtime, ui.waker(), move || {
-                profiles::aliases(&dir)
-                    .map(Update::Aliases)
-                    .map_err(|e| Error::other(format!("读取 ~/.ssh/config 失败 · {e}")))
+                profiles::aliases(&dir).map(Update::Aliases).map_err(|e| {
+                    Error::other(trf!(
+                        "读取 ~/.ssh/config 失败 · {e}",
+                        "Cannot read ~/.ssh/config · {e}"
+                    ))
+                })
             });
         }
         connect
@@ -524,7 +599,7 @@ fn card(
                     .icon_only()
                     .small()
                     .ghost()
-                    .tooltip("编辑服务器")
+                    .tooltip(tr!("编辑服务器", "Edit server"))
                     .clicked();
             });
             let mut label = if profile.title() == profile.target.host {
@@ -546,10 +621,10 @@ fn card(
                 .tooltip(&label);
             let default = prefs.remote_path(&profile.target);
             let text = match status {
-                Some(Phase::Online) => "切回已连接页面",
-                Some(Phase::Connecting) => "连接中",
-                Some(_) => "重新连接",
-                None if default.is_empty() => "连接服务器",
+                Some(Phase::Online) => tr!("切回已连接页面", "Switch to connected tab"),
+                Some(Phase::Connecting) => tr!("连接中", "Connecting"),
+                Some(_) => tr!("重新连接", "Reconnect"),
+                None if default.is_empty() => tr!("连接服务器", "Connect to server"),
                 None => default,
             };
             ui.row().w_fill().gap(6).items_center().children(|ui| {
