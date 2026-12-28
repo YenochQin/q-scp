@@ -55,6 +55,27 @@ impl Fixture {
 }
 
 #[test]
+fn server_address_clear_keeps_focus_for_typing_and_pasting() {
+    let mut f = Fixture::new();
+    f.click(1006., 134.);
+    assert!(f.app.panels[1].address.is_empty());
+    f.ctx.input.text.push_str("/data");
+    f.frame();
+    assert_eq!(f.app.panels[1].address, "/data");
+    f.key(Key::Escape);
+    assert_eq!(f.app.panels[1].address, "/");
+
+    f.click(1006., 134.);
+    f.ctx.input.push_shortcut(Shortcut::command('v'));
+    f.ctx.input.text.push_str("/data/jobs");
+    f.frame();
+    assert_eq!(f.app.panels[1].address, "/data/jobs");
+    assert_eq!(f.app.panels[1].path(), std::path::Path::new("/"));
+    f.key(Key::Enter);
+    assert_eq!(f.app.panels[1].path(), std::path::Path::new("/data/jobs"));
+}
+
+#[test]
 fn navigating_keeps_the_source_selection() {
     let mut f = Fixture::new();
     f.key(Key::SelectAll);
@@ -366,6 +387,68 @@ fn sftp_browser() -> (tempfile::TempDir, Fixture) {
     f.click(1058., 108.);
     f.wait_for(|b| b.panels[1].ready());
     (temp, f)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires local OpenSSH"]
+fn sftp_clear_and_paste_server_address_then_click_go() {
+    let (remote, mut f) = sftp_browser();
+    let home = remote.path().join("data");
+    let folder = home.join("实验 数据");
+    std::fs::create_dir(&folder).unwrap();
+    f.click(1006., 167.);
+    assert!(f.app.panels[1].address.is_empty());
+    f.ctx.input.push_shortcut(Shortcut::command('v'));
+    f.ctx.input.text.push_str("~/实验 数据");
+    f.frame();
+    assert_eq!(f.app.panels[1].path(), home);
+    assert_eq!(f.app.panels[1].address, "~/实验 数据");
+    f.click(1058., 167.);
+    assert_eq!(f.app.panels[1].path(), folder);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires local OpenSSH"]
+fn sftp_pasted_file_selects_exact_row_after_sorting() {
+    let (remote, mut f) = sftp_browser();
+    let home = remote.path().join("data");
+    let folder = home.join("实验 数据");
+    std::fs::create_dir(&folder).unwrap();
+    for i in 0..100 {
+        std::fs::write(folder.join(format!("{i:03}.txt")), "").unwrap();
+    }
+    let file = folder.join("结果 1");
+    std::fs::write(&file, "done").unwrap();
+    std::fs::write(folder.join(".hidden"), "").unwrap();
+    f.click(1006., 167.);
+    f.ctx.input.push_shortcut(Shortcut::command('v'));
+    f.ctx.input.text.push_str(file.to_str().unwrap());
+    f.frame();
+    f.key(Key::Enter);
+    let p = &f.app.panels[1];
+    assert_eq!(p.path(), folder, "{:?}", p.error);
+    assert!(p.ready());
+    assert_eq!(p.cursor, Some(100));
+    assert_eq!(p.selected, [100].into());
+    assert!(p.scroll.0 > 0);
+    assert_eq!(p.back, [home]);
+
+    f.edit_path(".hidden");
+    f.key(Key::Enter);
+    let p = &f.app.panels[1];
+    assert!(p.hidden && p.ready());
+    assert_eq!(p.selected, [0].into());
+    assert_eq!(p.listing.as_ref().unwrap().entries[0].name, ".hidden");
+    assert_eq!(p.back.len(), 1);
+
+    f.edit_path("~/missing");
+    f.key(Key::Enter);
+    let p = &f.app.panels[1];
+    assert!(p.error.is_some());
+    assert_eq!(p.path(), folder);
+    assert_eq!(p.address, "~/missing");
 }
 
 #[cfg(target_os = "linux")]

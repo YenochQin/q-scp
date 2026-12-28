@@ -3,7 +3,7 @@ mod ssh;
 use crate::completion::Query;
 use crate::{
     directory::{Entry, Listing},
-    panel::Request,
+    panel::{Move, Request},
 };
 use cpui::Waker;
 use futures_util::StreamExt;
@@ -181,7 +181,7 @@ impl Transport {
 async fn browse(sftp: &Sftp, requests: &mut Requests, output: &Output) -> Result<(), Failure> {
     while requests.changed().await.is_ok() {
         loop {
-            let Some(req) = requests.borrow_and_update().clone() else {
+            let Some(mut req) = requests.borrow_and_update().clone() else {
                 return Ok(());
             };
             // Superseded reads have no side effects. The library closes the dropped directory handle.
@@ -190,7 +190,7 @@ async fn browse(sftp: &Sftp, requests: &mut Requests, output: &Output) -> Result
                     if update.is_err(){return Ok(());}
                     continue;
                 },
-                r=timeout(Duration::from_secs(45),list(sftp,&req,output))=>r.map_err(|_|Failure::Timeout)??,
+                r=timeout(Duration::from_secs(45),list(sftp,&mut req,output))=>r.map_err(|_|Failure::Timeout)??,
             };
             output.send(Event::Listed(req, result)).await;
             break;
@@ -222,9 +222,37 @@ fn directory_error(err: Error) -> Result<io::Error, Failure> {
     }))
 }
 
-async fn list(sftp: &Sftp, req: &Request, output: &Output) -> Result<io::Result<Listing>, Failure> {
+async fn list(
+    sftp: &Sftp,
+    req: &mut Request,
+    output: &Output,
+) -> Result<io::Result<Listing>, Failure> {
     let dir = match sftp.fs().open_dir(&req.path).await {
         Ok(dir) => dir,
+        Err(e) if matches!(req.movement, Move::Address) => {
+            // SFTP v3 can report NoSuchFile for OPENDIR on a regular file.
+            // Confirm the type before falling back to the parent directory.
+            let original = directory_error(e)?;
+            let attr = match sftp.fs().symlink_metadata(&req.path).await {
+                Ok(attr) => attr,
+                Err(Error::SftpError(..)) => return Ok(Err(original)),
+                Err(_) => return Err(Failure::Disconnected),
+            };
+            let Some(name) = req
+                .path
+                .file_name()
+                .filter(|_| attr.file_type().is_some_and(|t| t.is_file()))
+            else {
+                return Ok(Err(original));
+            };
+            req.hidden |= name.as_encoded_bytes().starts_with(b".");
+            req.movement = Move::Reveal(name.to_owned());
+            req.path.pop();
+            match sftp.fs().open_dir(&req.path).await {
+                Ok(dir) => dir,
+                Err(e) => return Ok(Err(directory_error(e)?)),
+            }
+        }
         Err(e) => return Ok(Err(directory_error(e)?)),
     };
     let mut stream = std::pin::pin!(dir.read_dir());
@@ -246,7 +274,7 @@ async fn list(sftp: &Sftp, req: &Request, output: &Output) -> Result<io::Result<
         }
         entries.push(Entry::from_sftp(name, item.metadata()));
         // One bounded preview, then a complete sorted list. Never clone the entire tree.
-        if entries.len() == 64 {
+        if entries.len() == 64 && !matches!(req.movement, Move::Reveal(_)) {
             let mut preview = Listing::new(req.path.clone(), entries.clone(), None);
             preview.partial = true;
             output.send(Event::Listed(req.clone(), Ok(preview))).await;

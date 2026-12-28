@@ -87,9 +87,14 @@ pub fn display(name: &OsStr) -> String {
 
 impl Listing {
     pub fn find(&self, old: &Entry) -> Option<usize> {
+        self.find_name(&old.name, old.kind)
+    }
+
+    pub fn find_name(&self, name: &OsStr, kind: Kind) -> Option<usize> {
         self.entries
             .binary_search_by(|e| {
-                (e.kind != Kind::Directory, &e.name).cmp(&(old.kind != Kind::Directory, &old.name))
+                (e.kind != Kind::Directory, e.name.as_os_str())
+                    .cmp(&(kind != Kind::Directory, name))
             })
             .ok()
     }

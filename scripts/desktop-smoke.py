@@ -166,6 +166,22 @@ class Desktop:
         self.x.XSync(self.display, 0)
         time.sleep(.07)
 
+    def paste(self):
+        # The rootful virtual X server has no physical modifier state.
+        class KeyEvent(c.Structure):
+            _fields_ = [("type", c.c_int), ("serial", c.c_ulong), ("send_event", c.c_int),
+                        ("display", c.c_void_p), ("window", c.c_ulong), ("root", c.c_ulong),
+                        ("subwindow", c.c_ulong), ("time", c.c_ulong), ("coords", c.c_int * 4),
+                        ("state", c.c_uint), ("keycode", c.c_uint), ("same_screen", c.c_int),
+                        ("padding", c.c_long * 24)]
+        code = self.x.XKeysymToKeycode(self.display, self.x.XStringToKeysym(b"v"))
+        for kind in (2, 3):
+            event = KeyEvent(type=kind, display=self.display, window=self.window, root=self.root,
+                             state=4, keycode=code, same_screen=1)
+            self.x.XSendEvent(self.display, self.window, 0, 0, c.byref(event))
+            self.x.XSync(self.display, 0)
+            time.sleep(.1)
+
     def close(self):
         class ClientMessage(c.Structure):
             _fields_ = [("type", c.c_int), ("serial", c.c_ulong), ("send_event", c.c_int),
@@ -206,9 +222,9 @@ def main():
 
 def test_transfers():
     base, data = ssh_fixture()
-    os.environ.pop("WAYLAND_DISPLAY")
+    # Keep both displays so the installed launcher must align CPUI with X11.
     os.environ.pop("WAYLAND_SOCKET", None)
-    os.environ.update(XDG_SESSION_TYPE="x11", PATH=f"{base}:/usr/bin")
+    os.environ.update(PATH=f"{base}:/usr/bin")
     local = home / "workspace"
     payload = local / "A-Payload"
     data = data / "projects"
@@ -243,6 +259,39 @@ def test_transfers():
     state = home / ".state/q-scp/navigation.json"
     wait_for(lambda: state.exists() and b"fixture" in state.read_bytes(), "SFTP login")
     time.sleep(.3)
+    # Publish from a separate process so GTK can serve X11 selection requests
+    # while the test drives the actual shortcut and the CPUI event loop.
+    data = data / "new path"
+    data.mkdir()
+    (data.parent / "result.txt").rename(data / "result.txt")
+    for value in ("old-command", "~/projects/new path/result.txt"):
+        owner = subprocess.Popen(["/usr/bin/python3", "-c", """
+import gi, sys
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk
+clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+clipboard.set_text(sys.argv[1], -1)
+Gdk.Display.get_default().sync()
+print("ready", flush=True)
+Gtk.main()
+""", value], env=dict(os.environ, GDK_BACKEND="x11"), stdout=subprocess.PIPE)
+        try:
+            check(select.select([owner.stdout], [], [], 5)[0] and owner.stdout.readline() == b"ready\n",
+                  "clipboard owner failed to start")
+            desktop.click(1006, 167)
+            desktop.paste()
+            if value == "old-command":
+                desktop.key("Escape")
+        finally:
+            owner.terminate()
+            owner.wait(timeout=5)
+    desktop.key("Return")
+    time.sleep(.5)
+    desktop.key("F5")
+    wait_for(lambda: (local / "result.txt").exists(), "F5 file download")
+    check((local / "result.txt").read_bytes() == b"downloaded", "downloaded content")
+    print("PASS pasted file selected and downloaded without clicking a row", flush=True)
+    time.sleep(.5)
     desktop.click(90, 211)
     desktop.key("F5")
     uploaded = data / "A-Payload"
@@ -252,14 +301,10 @@ def test_transfers():
     check(hashlib.sha256((uploaded / "中文 file.bin").read_bytes()).digest()
           == hashlib.sha256(contents).digest(), "uploaded content")
     time.sleep(.6)
-    desktop.click(680, 276)
-    desktop.key("F5")
-    wait_for(lambda: (local / "result.txt").exists(), "F5 file download")
-    check((local / "result.txt").read_bytes() == b"downloaded", "downloaded content")
     check((payload / "中文 file.bin").read_bytes() == contents and (data / "result.txt").is_file(),
           "source retention")
     wait_for(lambda: not list(state.parent.glob("task-*.json")), "completed journal cleanup")
-    print("PASS server card, configured local/remote defaults, forced SFTP upload, download and SHA-256", flush=True)
+    print("PASS updated clipboard path, server card, configured local/remote defaults, forced SFTP upload, download and SHA-256", flush=True)
     desktop.close()
     desktop.start()
     time.sleep(.3)

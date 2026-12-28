@@ -68,6 +68,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !dependencies::display_available() {
         return Err(dependencies::DISPLAY_HINT.into());
     }
+    #[cfg(target_os = "linux")]
+    platform::clipboard::align_window_and_clipboard()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)

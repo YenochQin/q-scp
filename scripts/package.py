@@ -90,9 +90,9 @@ def populate(root, binary, licenses):
         "share/icons/hicolor/scalable/apps/q-scp.svg": ASSETS / "q-scp.svg",
         "share/icons/hicolor/128x128/apps/q-scp.png": ASSETS / "q-scp.png",
         "share/doc/q-scp/README.md": ROOT / "README.md",
-        "share/doc/q-scp/DEVELOPMENT_PLAN.md": ROOT / "DEVELOPMENT_PLAN.md",
+        "share/doc/q-scp/README.zh-CN.md": ROOT / "README.zh-CN.md",
     }
-    for name in ("user-guide.md", "release.md", "known-issues.md", "validation.md"):
+    for name in ("DEVELOPMENT_PLAN.md", "user-guide.md", "release.md", "known-issues.md", "validation.md"):
         files[f"share/doc/q-scp/docs/{name}"] = ROOT / "docs" / name
     for dest, src in files.items():
         (root / dest).parent.mkdir(parents=True, exist_ok=True)

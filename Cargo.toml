@@ -33,3 +33,6 @@ debug = 0
 
 [dev-dependencies]
 sha2 = "0.10"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"

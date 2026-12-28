@@ -1,25 +1,46 @@
 # q-scp
 
-Linux 双栏文件管理器，采用 Rust、CPUI 和 Tokio。当前版本为 **0.3.0-rc.3**，支持多台 SSH 服务器同时在线。左栏为本机，右栏从服务器主页进入各连接标签。连接后可直接在两个目录之间复制文件和目录。
+**English** · [简体中文](README.zh-CN.md)
 
-## 安装与使用
+q-scp is a dual-pane SFTP file manager for Linux, built with Rust, CPUI and Tokio. Browse local files on the left and SSH servers on the right. Keep several servers connected in separate tabs and copy files or directories between your computer and the active server.
 
-- [用户指南](docs/user-guide.md)介绍 Arch/CachyOS 软件包、免 root 安装、卸载和首次连接。
-- [问题清单](docs/known-issues.md)列出依赖版本、认证、传输和恢复边界。
-- [发布验证](docs/release.md)记录打包、隔离环境测试和复现命令。
+**Current release candidate** · `0.3.0-rc.3` · Linux x86_64 · glibc 2.43 or later
 
-预编译候选包适用于 Linux x86_64、glibc 2.43 及以上。安装后可以从应用菜单启动，也可执行 `q-scp --check` 查看依赖提示，或执行 `q-scp --demo` 体验临时本机双栏。
+## Installation and quick start
 
-## 服务器主页和默认目录
+The following guides are in Chinese.
 
-- **快速连接**。在右栏输入 SSH 别名或 `user@host`。直接连接不会自动保存为卡片。
-- **保存服务器**。点「新增」，填写显示名称、地址、可选端口、分组和连接后要打开的目录。点卡片连接，点铅笔编辑或移除。搜索框可按名称、地址和分组筛选。
-- **选择性导入**。点「导入 SSH」才读取 `~/.ssh/config`，勾选需要的别名后确认。导入只保存具体的 Host 名称，不执行配置指令，不改写 SSH 配置，也不复制密钥、密码或代理配置。连接时由 OpenSSH 使用最新的用户、主机、端口、跳板和认证设置。导入器忽略通配及否定项，支持 `~/.ssh` 内的普通 Include 文件和常见的 `config.d/*.conf`。复杂规则可直接输入别名。
-- **并行连接**。选择「主页」保留现有连接，点另一张卡片连接新服务器。点击标签或已连接的卡片可切回原目录。后台标签继续接收响应，各自保留历史、选择和滚动。重新点击同一地址和端口不会重复连接。「断开」只作用于当前服务器。传输仍固定到入队时的端点，不能在两台远端服务器之间直接复制。
-- **启动位置与字体**。右栏「主页 → 设置」可调整本机启动目录、远端默认目录和界面字体。路径支持绝对路径、`~`、`~/子目录`。本机启动目录优先于上次位置。远端依次使用单台服务器的「连接后打开」、远端默认目录、上次位置和登录目录。切回已经打开的标签不会重置目录。路径不存在或无权限时会显示错误，点「起始」才返回主目录。
-- 默认界面字体按 Noto Sans、Noto Sans CJK SC 和系统非衬线字体的顺序选用。可输入已安装的字体族名，重启生效，留空恢复默认。Arch/CachyOS 推荐安装 `noto-fonts` 和 `noto-fonts-cjk`。可用 `fc-match 'Noto Sans CJK SC'` 查看本机字体匹配结果。
+- [User guide](docs/user-guide.md) covers Arch Linux and CachyOS packages, installation without root, removal and your first connection.
+- [Known issues](docs/known-issues.md) lists dependency versions and limitations on authentication, transfers and recovery.
+- [Release verification](docs/release.md) describes packaging and isolated tests, with commands to reproduce them.
 
-偏好配置位于 `$XDG_CONFIG_HOME/q-scp/servers.json`，默认路径是 `~/.config/q-scp/servers.json`。目录和文件权限分别为 0700、0600。界面保存会检查外部修改并原子替换。需要手动编辑时请先关闭程序。以下是一个示例。
+After installation, launch q-scp from the application menu. Run `q-scp --check` to check dependencies or `q-scp --demo` to try both panes with temporary local files.
+
+To run from source, use a Linux graphical session with a Rust toolchain, an OpenSSH client and a font that supports Chinese characters. The interface is in Chinese. Run the following command from the repository root.
+
+```fish
+cargo run --locked
+```
+
+## Connect to a server
+
+1. In the right pane, enter an SSH alias, hostname or `user@host`. Leave the port blank to use the OpenSSH configuration or specify a port from 1 to 65535. Usernames and aliases accept letters, digits, dots, underscores and hyphens. Hosts can also be IPv4 or unbracketed IPv6 addresses.
+2. Press **Enter** or click **连接** (Connect). OpenSSH reads your local configuration for keys, agents and jump hosts. Set up noninteractive public-key login first. Unlock passphrase-protected keys and load them into your agent. q-scp has no password or verification-code prompt.
+3. Check the resolved user, host and port in the right pane. The SFTP server supplies the login directory. Double-click a directory or press **Enter** to open it. **Backspace** goes up one level, **Alt+Left/Right** moves through history and **Tab** switches lists.
+4. You can submit another remote path while a directory is loading. For large directories, the first 64 visible entries appear before the full list is sorted. Select All applies only to loaded entries. After a disconnect the previous list is inactive. Reconnecting reloads the last path. If it is unavailable, click **起始** to return to the login directory.
+
+q-scp runs SSH in a separate process and enforces strict host-key checks for the destination. It never accepts new keys or updates trust records automatically. Before your first connection, verify the fingerprint through a trusted independent channel and register the key with OpenSSH. If a key changes, check with the administrator. Configure host verification and noninteractive authentication for jump hosts and custom proxies separately.
+
+## Server home and preferences
+
+- **Quick connections** let you enter an alias or address without saving a server card.
+- **Saved servers** are available under **主页** (Home). Click **新增** (Add) to enter a display name, address, optional port, group and starting directory. Click a card to connect or its pencil icon to edit or remove it. Search by name, address or group.
+- **SSH import** reads `~/.ssh/config` when you click **导入 SSH**. Select the aliases you want and confirm. The importer saves only explicit `Host` names. It skips wildcard and negated entries, supports regular include files under `~/.ssh` and handles common patterns such as `config.d/*.conf`. It does not execute directives, modify SSH configuration or copy credentials or proxy settings. OpenSSH applies the current settings at connection time. For complex rules, enter the alias directly.
+- **Connection tabs** stay online when you return to Home. Click another card to connect, or select an existing tab or connected card to return to its directory. Background tabs keep receiving responses and retain their history, selection and scroll position. Opening the same address and port reuses its connection. **断开** (Disconnect) affects only the current server. Direct server-to-server copies are unavailable.
+- **Starting directories** accept absolute paths, `~` and `~/subdirectory`. In **主页 → 设置** (Home → Settings), the local starting directory takes precedence over the last location. For a new remote connection, q-scp uses the first configured location in this order — the server card's **连接后打开** setting, the remote default, the last location, then the SFTP login directory. Switching tabs leaves the directory unchanged. An inaccessible path shows an error until you choose another location or click **起始**.
+- **Fonts** default to Noto Sans, Noto Sans CJK SC and the system sans-serif fallback, in that order. Enter an installed font family in Settings and restart to apply it. Clear the field to restore defaults. On Arch Linux or CachyOS, install `noto-fonts` and `noto-fonts-cjk`. Check font matching with `fc-match 'Noto Sans CJK SC'`.
+
+Preferences live in `$XDG_CONFIG_HOME/q-scp/servers.json`, normally `~/.config/q-scp/servers.json`. The directory uses mode `0700` and the file uses `0600`. The application checks for external changes before replacing the file atomically. Close q-scp before editing it by hand.
 
 ```json
 {
@@ -27,109 +48,96 @@ Linux 双栏文件管理器，采用 Rust、CPUI 和 Tokio。当前版本为 **0
   "remote_start": "/data",
   "font_family": "",
   "servers": [
-    {"name": "计算节点", "target": {"host": "ws3", "port": ""}, "group": "集群", "start": "~/jobs"}
+    {"name": "Compute node", "target": {"host": "ws3", "port": ""}, "group": "Cluster", "start": "~/jobs"}
   ]
 }
 ```
 
-## 连接服务器
+## Paths, completion and favorites
 
-需要 Linux 图形会话、中文字体、Rust 工具链及系统 OpenSSH 客户端。在仓库根目录执行以下 fish 命令。
+- Press **Ctrl+L** to select the current address, or click **×** in the server address bar to clear it. Type or paste an absolute path, a relative path, `~` or `~/directory`. Press **Enter** or click **跳转** (Go). Paths are never executed as shell commands.
+- **Paste a remote file path** to open its parent directory and scroll to the selected file. For a regular file whose name starts with a dot, q-scp also turns on hidden files. Press **F5** to download the selection into the open local directory.
+- Type a directory prefix and press **Tab** to accept the first suggestion, or click a suggestion. Press **Enter** to navigate or **Esc** to cancel. Completion uses the current listing and the last queried parent first. Remote queries start after about 200 ms of inactivity. Suggestions exclude regular files and symbolic links.
+- Click **收藏** (Favorites) beside a pane title to save the current directory, open or remove a favorite, or clear that pane's back and forward history. In narrow windows, look for a bookmark or star icon.
+- q-scp stores favorites, the last directory, hidden-file visibility, scroll position and two history stacks of up to 128 entries each, separately for the local pane and each server. It prefills the last successful address and port without connecting. After login, it matches saved records against the connection settings and resolved user, host and port.
+- If restoration fails, click **起始** to return to your local home or SFTP login directory. Filenames retain their original bytes. Use the list for names the address bar cannot represent exactly.
 
-```fish
-cargo run --locked
-```
+## SFTP support
 
-1. 右栏输入 SSH 别名、主机或 `user@host`。端口留空时采用 OpenSSH 的配置，也可以输入 1–65535。用户名和别名支持英文字母、数字、点、下划线和短横线，主机也可以填 IPv4 或不加方括号的 IPv6 地址。
-2. 按 Enter 或点击「连接」。系统 SSH 负责解析本机配置，包括密钥、Agent 和跳板。需要已可无交互登录的公钥身份，带口令的密钥请预先解锁并加载到 Agent。程序没有密码或验证码输入框。
-3. 右栏显示解析后的用户、主机和端口。初始目录来自 SFTP 服务端。Ctrl+L 编辑路径，支持绝对路径、相对路径及 `~`、`~/目录`。双击或 Enter 进入目录，Backspace 返回上级，Alt+左右箭头前进或后退，Ctrl+R 刷新，Ctrl+H 切换隐藏项，Tab 切换列表。路径不会作为 Shell 命令执行。
-4. 可在读取期间再次提交远端地址。新目录先显示首批 64 个可见项，完整读取后重新排序。全选只覆盖已加载的条目。断线后上次列表不可操作。重连同一服务器时重新读取上次路径，若目录已失效，点击「起始」返回登录目录。要连接另一台服务器，请点击「主页」或其他服务器标签。
+Browsing, uploads and downloads use SFTP over SSH. The server only needs to allow SFTP. q-scp does not probe for a remote shell or other transfer tools. The list marks symbolic links separately and does not follow them on double-click. Missing type or size information appears as unknown.
 
-程序使用独立的 SSH 子进程。对目标主机强制严格密钥校验，不自动接受新密钥或更新信任记录。首次连接请通过可信渠道独立核对指纹，再使用本机 OpenSSH 登记。若密钥变更，请先联系管理员确认原因。跳板机和自定义代理由本机已有的 SSH 配置管理，请确保其主机验证和非交互认证也已配置妥当。
+Upgrades ignore the old transfer-method preference and keep servers, favorites, defaults and navigation history. Choosing to overwrite transfers the entire file again, even when size and modification time match. Review legacy staging records before deciding whether to retry.
 
-SFTP 连接不依赖远端 Shell 权限。链接在列表中单独标识，不能通过双击跟随。服务端未提供的类型或大小显示为未知。
+The unreleased macOS ARM64 and Windows 11 x64 ports use the same SFTP policy. See [M8 filesystem validation](docs/validation.md#m8) and [M9 desktop validation](docs/validation.md#m9) for macOS progress.
 
-## 统一使用 SFTP
+## Upload and download
 
-Linux 版的目录浏览、上传和下载只使用 SFTP over SSH。macOS ARM64 和 Windows 11 x64 沿用同一规则，两个平台尚未发布。macOS 本机文件系统及桌面交互的验证进度见 [M8 记录](docs/validation.md#m8)和 [M9 记录](docs/validation.md#m9)。服务端只需允许 SFTP，应用不探测远端 Shell 或其他传输程序。
+1. Open the destination directory and select files or directories in the other pane. Use **Ctrl**, **Shift** or **Ctrl+A** for multiple selections. You can also select the source first and use **Ctrl+L** in the destination pane to reach a deep path.
+2. Check the direction and destination at the bottom. Click **上传 →** (Upload) or **← 下载** (Download), or press **F5** in the source list. The destination is the **open directory in the opposite pane**. Selecting a subdirectory there leaves the destination unchanged. Finish any address edit with **Enter** or cancel it with **Esc**.
+3. Each top-level selection creates a task. Collapse the task area to keep browsing. Open **详情** (Details) to inspect the source, actual destination, attempts and errors. Directory copies preserve the top-level name, empty directories and hidden contents. Source files remain in place.
+4. When switching servers, you can keep transfers running. Each task retains the server and paths it had when queued. When closing the window, you can wait for completion, cancel tasks and exit, or return to the application.
 
-升级后忽略旧版的传输方式偏好，服务器、收藏、默认路径和导航历史保留。重复复制时，明确选择覆盖会从头传输整个文件，不根据文件大小和修改时间跳过内容。旧版暂存任务仍须先核对，再由用户决定是否重传。
+### Drag and drop
 
-## 路径补全与收藏
+Drag a selected item to copy the whole selection, or an unselected item to copy just that item. Drop on blank space in the opposite list or on its address bar to use the open directory. Drop on a highlighted directory row to copy directly into that subdirectory. The bottom bar previews the destination.
 
-- 按 Ctrl+L 编辑地址，输入目录名前缀，按 Tab 接受第一项或点击候选。按 Enter 才跳转，Esc 撤销编辑。补全优先使用当前列表和最近查询的父目录，远端输入停止约 200 ms 后查询。候选不包含普通文件或符号链接。
-- 点击面板标题旁的「收藏」可添加当前目录、跳到收藏、移除指定收藏或清除本栏前进与后退历史。窄窗口中使用书签或星形图标。
-- 本机与每个服务器分别保存收藏、最近目录、隐藏项开关、滚动位置和前进与后退历史，两个历史栈各保存最近 128 项。仅预填上次成功连接的地址与端口，不自动发起 SSH。连接后按输入配置、解析出的用户、主机与端口匹配记录。
-- 恢复失败会显示错误，可点击「起始」回到本机主目录或 SFTP 登录目录。文件名按原始字节处理，无法在地址栏无损输入的名字请通过列表进入。
+Regular files, links, the parent button and the source pane reject drops. Press **Esc** to cancel. Navigation or connection changes invalidate a drag. Drag and drop uses the same queue and conflict rules as the buttons and **F5**.
 
-## 上传和下载
-
-1. 打开目标目录，选中另一栏的文件或目录。可用 Ctrl、Shift 或 Ctrl+A 多选。也可以先选源，再在目标栏按 Ctrl+L 跳到深层路径。
-2. 核对底部方向和目标提示，点「上传 →」「← 下载」，或在源列表按 F5。复制到对侧**已打开的目录**，对侧选中的子目录不改变目标。路径编辑尚未提交时按 Enter 跳转或按 Esc 撤销。
-3. 每个顶层选中项对应一条任务。可收起任务区继续浏览，展开「详情」查看原始来源、实际目标、尝试次数和异常。目录复制保留顶层名称、空目录及隐藏内容。不会删除源文件。
-4. 切换服务器时，可选择保留原任务继续传输。原任务始终使用入队时的服务器和路径。关闭窗口时可以等待完成、取消任务后退出或返回。
-
-### 跨栏拖放
-
-拖动已选条目时携带整组选中项，拖动未选条目时只携带该项。投放到对侧列表空白处或地址栏时复制到已打开的目录。投放到高亮的真实目录行时直接复制到该子目录，无需先进入。底部显示实际目标示例。
-
-普通文件、链接、上级按钮和同侧均不能接收投放。按 Esc 可退出拖动。拖动期间若导航或连接发生变化，投放失效。拖放使用与按钮和 F5 相同的任务队列和冲突规则。
-
-| 任务状态 | 可执行的操作 |
+| Task state | Available actions |
 |---|---|
-| 同名冲突 | 普通文件可跳过、保留两者或覆盖。目录可合并、保留两者或跳过。类型不一致或目标为链接时只允许保留两者或跳过。保留两者自动编号。 |
-| 本批次同类冲突 | 勾选后，当前选择仅用于同一次入队中同类型的冲突。合并目录不代表允许覆盖内部文件。 |
-| 取消中 | 等待在途操作完成，保留已提交文件。重新传输取消的目录时会重新扫描并再次询问同名处理。 |
-| 失败或部分完成 | 处理权限、空间或源文件变化后点「重试」。已完成扫描的目录仅重试失败子项。若扫描本身被中断，需重新扫描未完成的目录。 |
-| 待核对 | 服务端可能已执行操作。点「核对」重新读取最终路径及临时路径的属性，再检查内容并决定是否重传。核对不会删除临时文件、自动续传或凭文件大小判定成功。 |
+| Name conflict | Skip, keep both or overwrite regular files. Merge, keep both or skip directories. For mismatched types or a destination link, skip or keep both. Keeping both adds a number automatically. |
+| Similar conflicts in a batch | Apply the choice to conflicts of the same type in this batch only. Merging directories does not authorize overwriting files inside them. |
+| Cancelling | Wait for in-flight operations to finish. Committed files remain. Retrying a cancelled directory scans it again and prompts for conflicts. |
+| Failed or partially complete | Resolve permissions, disk space or source changes, then click **重试** (Retry). Fully scanned directories retry only failed children. Interrupted scans restart for unfinished directories. |
+| Review required | The server may already have completed the operation. Click **核对** (Review) to reread final and temporary file attributes. Inspect the contents before retrying. Review neither removes temporary files nor resumes transfers. Size alone cannot establish success. |
 
-### 异常退出后的任务
+### Recovery after an unexpected exit
 
-如果程序发现上次中断的任务，顶部显示「中断任务」及数量。可在未连接时查看端点、完整源路径、目标和最近记录的临时项。确认要继续后，手动连接原服务器。普通任务点「从头重传」，旧版暂存目录记录点「先核对」，先检查结果再决定是否重试。如顶层源属性已变化，首次执行会停止，请先确认变动，再决定是否重试。对于目录，可合并并逐项检查已有内容。上次选择的覆盖规则不会自动生效。
+Open **中断任务** (Interrupted tasks) at the top to inspect endpoints, full paths and the last recorded temporary items, even while offline. Reconnect to the original server manually. Choose **从头重传** to restart a transfer, or **先核对** to review a legacy staging directory first. If top-level source attributes changed, the first attempt stops for review. For directories, merge and inspect existing items individually. Previous overwrite choices do not carry over.
 
-**恢复不会续写上一次的临时文件。** 已确认范围仅用于检查。程序不会继续写入旧临时文件，也不会自动清理它。「仅移除记录」只清除该任务的本机记录。已提交的文件仍保留，重传时遇到同名目标会重新询问。
+**Recovery starts a new transfer.** Recorded progress is for inspection only. q-scp leaves old temporary files untouched. **仅移除记录** removes only the local task record. Committed files remain and subsequent transfers prompt again for conflicts.
 
-Linux 状态目录为 `$XDG_STATE_HOME/q-scp/`，未设置绝对路径时使用 `~/.local/state/q-scp/`。目录需由当前用户独占（0700）。导航和任务记录包含主机、用户名、路径和文件属性，文件权限为 0600。不保存密钥内容、口令、Agent 数据或认证对话。若目录不可用或被另一实例锁定，窗口顶部提示本次无法保存状态。演示模式不读写这些记录。
+On Linux, state lives under `$XDG_STATE_HOME/q-scp/`, falling back to `~/.local/state/q-scp/` when no absolute path is set. The directory must be private to the current user (`0700`). Navigation and task records (`0600`) contain hosts, usernames, paths and file attributes. They exclude keys, passphrases, agent data and authentication exchanges. A warning appears if the directory is unavailable or locked by another instance. Demo mode leaves these records untouched.
 
-### 传输边界
+### Transfer limits
 
-- 使用 SFTP v3。每个活动任务有独立 SSH 连接。每台服务器最多 2 个，全局最多 4 个。任务等待冲突处理时仍占用连接。等待中的操作不会在重启后自动执行。
-- SFTP 普通文件先写入同目录的独占随机临时文件。远端上传需要允许创建可读写临时文件、设置私有权限和查询属性。对于同时提供 POSIX 重命名扩展的服务器，新文件提交需要硬链接支持，覆盖需要 POSIX 重命名。缺少安全提交能力会报告失败，不会删除旧文件。
-- 普通文件尽可能保留普通权限位和修改时间。新目录以私有权限创建。目录最多遍历 128 层，保留选中树内可表示的相对链接文本，跳过顶层链接、绝对链接、可能越界的链接和特殊文件。不会沿链接递归，也不向符号链接父目录写入。
-- 若两端共享存储，请先确认目录不重叠，避免其他进程同时修改目标树。相同路径已有目标或目录目标位于源路径下时会保守拒绝。SFTP 无法提供 Linux 本地目录句柄级别的并发保护。
-- 运行时校验长度并复查源属性，不默认回读目标计算摘要。对关键数据建议另做内容校验。当前不支持按字节断点续传。
+- Each active SFTP v3 task uses a separate SSH connection. Up to two tasks per server and four overall can run at once. Tasks waiting for conflict decisions retain their connections. Pending operations never start automatically after a restart.
+- Regular files are staged in exclusively created, randomly named files in the destination directory. Uploads require permission to create readable and writable temporary files, set private permissions and query attributes. On servers offering the POSIX rename extension, committing new files requires hard links and overwriting requires POSIX rename. If safe commit is unavailable, the task fails and leaves the old file intact.
+- q-scp tries to preserve ordinary permission bits and modification times for files. New directories start with private permissions. Recursion is limited to 128 levels. Representable relative links within the selected tree retain their link text. Top-level links, absolute links, potentially escaping links and special files are skipped. Transfers never recurse through links or write through symbolic-link parents.
+- If both endpoints share storage, check for overlap and prevent concurrent changes to the destination tree. q-scp rejects apparent self-copies and destinations inside a source directory. SFTP lacks the concurrency protections of local Linux directory handles.
+- Transfers check lengths and recheck source attributes. By default, q-scp does not reread the destination to compute a digest. Verify critical data independently. Byte-level resume is unavailable.
 
-## 开发版桌面操作
+## Desktop shortcuts in development builds
 
-Linux 和 Windows 使用窗口右上角的“菜单”，macOS 使用系统菜单栏的“文件”菜单。上传和下载按所选方向执行，保持与双栏中央按钮一致。编辑地址时先按 Enter 跳转，或按 Esc 放弃编辑。向目标目录拖动期间若改变窗口大小或屏幕缩放比例，请重新拖动。
+Linux and Windows use **菜单** in the upper-right corner. macOS uses the system File menu. Menu actions follow the same directions as the center buttons. Finish path edits with **Enter** or **Esc**. Restart a drag if the window size or display scale changes.
 
-| 操作 | macOS ARM64 | Linux / Windows x64 |
+| Action | macOS ARM64 | Linux / Windows x64 |
 |---|---|---|
-| 编辑当前栏路径 | ⌘L | Ctrl+L |
-| 在列表或文本框内全选 | ⌘A | Ctrl+A |
-| 刷新目录 | ⌘R | Ctrl+R |
-| 切换点文件 | ⌘⇧. | Ctrl+H |
-| 关闭当前连接页 | ⌘W | Ctrl+W |
-| 从当前列表向对侧复制 | F5 或菜单 | F5 或菜单 |
+| Edit the active path | ⌘L | Ctrl+L |
+| Select all in a list or text field | ⌘A | Ctrl+A |
+| Refresh | ⌘R | Ctrl+R |
+| Toggle hidden files | ⌘⇧. | Ctrl+H |
+| Close the active connection tab | ⌘W | Ctrl+W |
+| Copy from the current list to the opposite pane | F5 or menu | F5 or menu |
 
-macOS 保留 ⌘H 隐藏应用。空闲时关闭主窗口可从 Dock 恢复。⌘Q 退出应用，有活动任务时会提示处理方式。Mac 默认使用 SF Pro 和苹方，Windows 默认使用 Segoe UI 和 Microsoft YaHei UI。自定义字体仍优先使用，修改后重启生效。
+On macOS, **⌘H** hides the application. Reopen an idle window from the Dock. **⌘Q** prompts for a decision when tasks are active. Mac defaults to SF Pro and PingFang. Windows defaults to Segoe UI and Microsoft YaHei UI. Custom fonts take precedence after restart.
 
-Mac 开发包的构建和实机验证步骤见 [M9 验证记录](docs/validation.md#m9)。Windows 当前仅支持浏览，传输按钮、菜单项和拖放保持禁用。
+See [M9 validation](docs/validation.md#m9) for Mac development builds and hardware checks. Windows currently supports browsing only. Transfer buttons, menu actions and drag and drop are disabled.
 
-## M1 本机复制演示
+## Local copy demo (M1)
 
 ```fish
 cargo run --locked -- --demo
 ```
 
-演示模式的两栏均为本机目录。程序用目录句柄限制复制范围，拒绝嵌套根目录、链接和跨挂载访问。每个选中项复制完成后才以最终名称提交，已有同名项会保留。默认在私有临时目录生成样例，正常退出后清空。可以按以下步骤试用。
+Both panes use local directories. By default, q-scp creates samples in a private temporary directory and removes them on normal exit. Directory handles restrict access to the demo roots. Nested roots, symbolic links and mount crossings are rejected. Each top-level item receives its final name only after the copy completes. Existing items are preserved.
 
-1. 左栏按 Ctrl+A 选中 Project_A 和 input.toml。
-2. 按 Tab 切到右栏，再按 Ctrl+L，粘贴 `/data/jobs/01/02/03/04/05/06/07/08` 后按 Enter。
-3. 点击「上传 →」，或按 Tab 返回左栏后按 F5。右栏会出现整个 Project_A 和 input.toml。进入 Project_A 后按 Ctrl+H 可见 .hidden。
-4. 右栏按 Ctrl+L 输入 `/` 后回车，选中 output.log，点击「← 下载」。文件复制到左栏当前目录。
+1. Press **Ctrl+A** in the left pane to select `Project_A` and `input.toml`.
+2. Press **Tab** to switch to the right pane, then **Ctrl+L**. Paste `/data/jobs/01/02/03/04/05/06/07/08` and press **Enter**.
+3. Click **上传 →** or press **Tab** to return to the left pane and press **F5**. Open the copied `Project_A` and press **Ctrl+H** to see `.hidden`.
+4. In the right pane, use **Ctrl+L** to open `/`. Select `output.log` and click **← 下载** to copy it into the current local directory.
 
-如需检查落盘结果，可使用两个已有的独立本机测试目录。下面的示例创建一对新目录，**退出后保留文件**。
+To inspect files after exit, supply two existing, independent local directories. This fish example creates a fresh pair and **keeps the files after exit**.
 
 ```fish
 set demo (mktemp -d)
@@ -139,13 +147,13 @@ cargo run --locked -- --demo "$demo/local" "$demo/server"
 ls -la "$demo/server"
 ```
 
-两栏的 `/` 分别表示各自的测试根目录。支持相对路径、双击或 Enter 进入、Backspace 上级、Alt+左右箭头、Ctrl+R 刷新、Ctrl/Shift 多选。未提交的路径会阻止复制，可按 Esc 恢复。方向按钮只取对侧已加载的当前目录，对侧选中的子目录不改变目标。
+Each pane treats its own test root as `/`. Relative paths, double-click, **Enter**, **Backspace**, **Alt+Left/Right**, **Ctrl+R** and **Ctrl/Shift** selection work in the demo. Pending address edits block copying. Press **Esc** to cancel an edit. The direction buttons always use the opposite pane's open directory.
 
-## 本机演示边界
+### Local demo limits
 
-- 测试目录应由当前用户独占，避免重叠、绑定挂载及外部并发修改。使用独立目录句柄，禁止沿符号链接或跨挂载点浏览。暂不支持链接或特殊文件复制，遇到时该顶层项失败。目录递归深度上限为 128。
-- 一次处理一个批次。每个顶层项先写到目标目录内的临时目录，再禁止覆盖地提交。同名项保留，其他项继续。普通文件和目录以私有权限创建，未实现时间戳及权限保留。原型没有取消、恢复和冲突选择，拷贝时请等待完成后关闭窗口。
-- 文件名以原始字节传递。列表中的转义文本仅供显示。非 UTF-8 或含控制字符的路径请通过列表进入。
-- 演示模式不使用 SFTP 队列。验证真实传输请使用默认启动方式。
+- Use private, nonoverlapping directories. Avoid bind mounts and concurrent changes. Browsing cannot follow links or cross mounts. Links and special files cause the corresponding top-level copy to fail. Maximum recursion depth is 128.
+- The demo runs one batch at a time. It stages each top-level item in a temporary directory at the destination and commits without overwriting. Conflicts leave existing items in place and the batch continues. Files and directories use private permissions. The demo does not preserve timestamps or permissions. Wait for copying to finish before closing the window. Cancellation, recovery and conflict choices are unavailable.
+- Filenames retain their original bytes. Escaped text in the list is for display only. Use the list to navigate names containing control characters or invalid UTF-8.
+- The demo bypasses the SFTP queue. Launch q-scp normally to test real transfers.
 
-参见[开发计划](DEVELOPMENT_PLAN.md)和[验证记录](docs/validation.md)。
+See the [development plan](docs/DEVELOPMENT_PLAN.md) and [validation records](docs/validation.md).

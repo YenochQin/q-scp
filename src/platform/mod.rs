@@ -9,6 +9,8 @@ use std::{
 
 mod filenames;
 pub use filenames::destination_name;
+#[cfg(target_os = "linux")]
+pub mod clipboard;
 pub mod desktop;
 mod environment;
 pub use environment::*;

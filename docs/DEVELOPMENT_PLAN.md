@@ -2,7 +2,7 @@
 
 **Rust + CPUI · 双栏远程文件管理器 · 三平台统一 SFTP**
 
-本文用于开发、评审和验收。M0–M6 为 Linux 开发基线，实际实现和测试范围见[验证记录](docs/validation.md)与[发布报告](docs/release.md)。M7 已接入三平台接口，M8 已实现 macOS 本机文件系统适配，M9 已接入桌面交互和开发用应用包。Apple Silicon 原生链接、APFS 和桌面验收待完成。M10–M12 为 macOS ARM64 后续阶段，Windows 11 x64 的范围见第 14 节。未实测的交互参数、版本安排和性能目标仍为建议值。
+本文用于开发、评审和验收。M0–M6 为 Linux 开发基线，实际实现和测试范围见[验证记录](validation.md)与[发布报告](release.md)。M7 已接入三平台接口，M8 已实现 macOS 本机文件系统适配，M9 已接入桌面交互和开发用应用包。Apple Silicon 原生链接、APFS 和桌面验收待完成。M10–M12 为 macOS ARM64 后续阶段，Windows 11 x64 的范围见第 14 节。未实测的交互参数、版本安排和性能目标仍为建议值。
 
 ## 1. 产品目标与范围
 
@@ -292,11 +292,11 @@ M0 的主要判断是目标服务器能否无交互连接、CPUI 在目标桌面
 
 ### 10.1 三平台接口与 macOS ARM64 后续阶段
 
-M7 以 `129cbba` 的 Linux 版为回归基线。Linux、macOS ARM64 和 Windows x64 的全部 Rust 目标通过类型检查，Linux 完成全量回归和桌面验证。已建立[原生构建任务](.github/workflows/platforms.yml)。**M7 尚待 Apple Silicon 实际运行独立 CPUI 窗口并记录主程序原生构建结果。** 详见[阶段验证记录](docs/validation.md#m7)。
+M7 以 `129cbba` 的 Linux 版为回归基线。Linux、macOS ARM64 和 Windows x64 的全部 Rust 目标通过类型检查，Linux 完成全量回归和桌面验证。已建立[原生构建任务](../.github/workflows/platforms.yml)。**M7 尚待 Apple Silicon 实际运行独立 CPUI 窗口并记录主程序原生构建结果。** 详见[阶段验证记录](validation.md#m7)。
 
-M8 在 `49c20f9` 基础上完成隔离根目录、句柄相对复制与回滚、私有配置迁移、目标名称校验和恢复前的本机身份检查。Linux 回归通过，macOS ARM64 主程序与测试均已生成 Mach-O 目标文件。**原生链接和 T19–T21 的 Mac 本机部分仍待 Apple Silicon 验收。** 详见 [M8 记录](docs/validation.md#m8)。
+M8 在 `49c20f9` 基础上完成隔离根目录、句柄相对复制与回滚、私有配置迁移、目标名称校验和恢复前的本机身份检查。Linux 回归通过，macOS ARM64 主程序与测试均已生成 Mach-O 目标文件。**原生链接和 T19–T21 的 Mac 本机部分仍待 Apple Silicon 验收。** 详见 [M8 记录](validation.md#m8)。
 
-M9 在 `eba00ed` 基础上接入 AppKit 菜单、快捷键、关闭和恢复窗口、平台字体、中文组合输入与跨屏拖放保护。已加入最小 `.app` 构建和启动验证。**T18、T22 以及 T01、T05、T15 的 Mac 原生交互部分仍待验收。** 详见 [M9 记录](docs/validation.md#m9)。
+M9 在 `eba00ed` 基础上接入 AppKit 菜单、快捷键、关闭和恢复窗口、平台字体、中文组合输入与跨屏拖放保护。已加入最小 `.app` 构建和启动验证。**T18、T22 以及 T01、T05、T15 的 Mac 原生交互部分仍待验收。** 详见 [M9 记录](validation.md#m9)。
 
 | 阶段 | 工作内容 | 退出条件 | 估算人日 |
 |---|---|---|---:|
@@ -429,7 +429,7 @@ python3 packaging/macos/build.py --smoke
 
 默认测试以外，显式执行真实 SSH/SFTP、故障注入和桌面交互测试。每次修改共享代码时重跑 Linux 全量回归。两端分别记录通过、失败、跳过和未覆盖场景，保留目录清单、文件摘要、链接文本及任务结果。M10 前不宣称 Mac 可用于实际传输。
 
-M9 的 [开发包脚本](packaging/macos/build.py)使用本机临时签名，自动测试直接执行和 Launch Services 启动。Finder 双击和硬件交互按 [M9 实机清单](docs/validation.md#m9) 另行验收。M12 再验证分发用 `.app` 和 `.dmg` 安装。面向外部用户分发前，按 Apple 的 [Developer ID](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) 和[公证流程](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)完成签名、公证、票据附加与 Gatekeeper 检查。签名凭据不进入仓库。未授权覆盖、路径漂移、恢复误写、隐藏失败或误报成功均阻止发布。
+M9 的 [开发包脚本](../packaging/macos/build.py)使用本机临时签名，自动测试直接执行和 Launch Services 启动。Finder 双击和硬件交互按 [M9 实机清单](validation.md#m9) 另行验收。M12 再验证分发用 `.app` 和 `.dmg` 安装。面向外部用户分发前，按 Apple 的 [Developer ID](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) 和[公证流程](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)完成签名、公证、票据附加与 Gatekeeper 检查。签名凭据不进入仓库。未授权覆盖、路径漂移、恢复误写、隐藏失败或误报成功均阻止发布。
 
 ## 14. Windows 11 x64 适配边界
 

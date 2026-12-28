@@ -261,7 +261,7 @@ Windows 11 x64 沿用独立的目录和文件身份接口。保留设备名、�
 - `cargo test --release --locked --offline --all-targets -- --include-ignored` 在 Linux 连续两轮各通过 77 项，0 失败、0 跳过。主程序 72 项，CLI 2 项，CPUI 2 项，SFTP 集成 1 项。
 - 临时 HOME 和独立 KWin 会话内通过无 ssh 首帧、桌面启动项、别名勾选导入、本机和远端默认目录、强制 SFTP 双向复制与 SHA-256 比对。未使用个人服务器。
 - 使用 `cargo rustc` 的 dev 和 test 配置输出主程序和测试的目标文件。`file` 均识别为 Mach-O 64-bit arm64，`llvm-nm` 确认测试包含挂载和卸载两个用例。链接阶段缺少 `xcrun`、macOS SDK、AppKit 和 Foundation，未产生可执行 Mac 程序。Windows 仅跨目标检查。
-- [Apple Silicon 工作流](../.github/workflows/platforms.yml)增加 Release 构建和架构检查。[APFS 测试脚本](../scripts/test-macos-filesystem.py)依次建立临时 APFS 和区分大小写的 APFS 稀疏映像，在卷上执行测试、卸载后重新检查任务身份。脚本通过 Python 语法检查，工作流通过 YAML 解析。当前仓库无远程地址，未运行托管任务。原生复核命令见[开发计划第 13.5 节](../DEVELOPMENT_PLAN.md#135-构建回归与分发)。
+- [Apple Silicon 工作流](../.github/workflows/platforms.yml)增加 Release 构建和架构检查。[APFS 测试脚本](../scripts/test-macos-filesystem.py)依次建立临时 APFS 和区分大小写的 APFS 稀疏映像，在卷上执行测试、卸载后重新检查任务身份。脚本通过 Python 语法检查，工作流通过 YAML 解析。当前仓库无远程地址，未运行托管任务。原生复核命令见[开发计划第 13.5 节](DEVELOPMENT_PLAN.md#135-构建回归与分发)。
 
 <a id="m9"></a>
 

@@ -6,8 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Move {
+    Address,
+    Reveal(std::ffi::OsString),
     Visit,
     Back,
     Forward,
@@ -28,7 +30,7 @@ pub struct Request {
     pub endpoint: Endpoint,
     pub path: PathBuf,
     pub hidden: bool,
-    movement: Move,
+    pub(crate) movement: Move,
     editor: String,
 }
 
@@ -138,7 +140,8 @@ impl Panel {
 
     pub fn submit(&mut self) -> Option<Request> {
         // Do not interpret escaped editor placeholders as filesystem names.
-        let path = if self.dirty() {
+        let edited = self.dirty();
+        let path = if edited {
             match self.space().expand(self.path(), &self.home, &self.address) {
                 Ok(path) => path,
                 Err(e) => {
@@ -149,7 +152,15 @@ impl Panel {
         } else {
             self.path().to_owned()
         };
-        Some(self.begin(path, Move::Visit, self.hidden))
+        let movement = if matches!(self.endpoint, Endpoint::Remote(_))
+            && edited
+            && !self.address.ends_with('/')
+        {
+            Move::Address
+        } else {
+            Move::Visit
+        };
+        Some(self.begin(path, movement, self.hidden))
     }
 
     pub fn begin(&mut self, path: PathBuf, movement: Move, hidden: bool) -> Request {
@@ -208,6 +219,19 @@ impl Panel {
             self.error = Some("目录响应路径不匹配".into());
             return;
         }
+        // Validate against the final sorted listing before changing history or selection.
+        let reveal = if let Move::Reveal(name) = &req.movement {
+            let Some(index) = listing
+                .find_name(name, Kind::File)
+                .filter(|&i| listing.entries[i].kind == Kind::File)
+            else {
+                self.error = Some(format!("文件已变化或不存在 · {}", display(name)));
+                return;
+            };
+            Some(index)
+        } else {
+            None
+        };
         let edited_since_submit = self.address != req.editor;
         if self.listing.is_some() && old != req.path {
             match req.movement {
@@ -219,7 +243,7 @@ impl Panel {
                     self.forward.pop();
                     self.back.push(old);
                 }
-                Move::Visit => {
+                Move::Visit | Move::Address | Move::Reveal(_) => {
                     self.back.push(old);
                     self.forward.clear();
                 }
@@ -250,6 +274,12 @@ impl Panel {
             self.cursor = self.cursor.and_then(remap);
             self.scroll.0 = remap(self.scroll.0)
                 .unwrap_or_else(|| self.scroll.0.min(listing.entries.len().saturating_sub(1)));
+            self.restore_scroll = true;
+        }
+        if let Some(index) = reveal {
+            self.selected = [index].into();
+            self.cursor = Some(index);
+            self.scroll = (index.saturating_sub(2), 0.);
             self.restore_scroll = true;
         }
         self.hidden = req.hidden;

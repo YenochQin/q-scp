@@ -584,11 +584,16 @@ fn pane(ui: &mut Ui<'_>, p: &mut Panel, side: usize, input: PaneInput, width: f3
         let addr = ui.row().w_fill().gap(5).children(|ui| {
             let revert =
                 p.completion.focused && ui.input().preedit.is_empty() && ui.take_key(Key::Escape);
-            let addr = ui
+            let field = ui
                 .text_input(&mut p.address)
                 .w_fill()
-                .disabled(address_blocked)
-                .response();
+                .disabled(address_blocked);
+            let addr = if side == 1 {
+                field.clearable().placeholder("输入或粘贴服务器路径")
+            } else {
+                field
+            }
+            .response();
             drag::target(ui, &addr, Zone::Current, &mut action);
             if edit && !address_blocked {
                 ui.focus(&addr);
